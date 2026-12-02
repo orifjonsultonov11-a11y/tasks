@@ -1,13 +1,17 @@
 /* Мои задачи — вся логика. ES5-стиль, IIFE, без фреймворков и сборки. */
 (function(){
 'use strict';
-var APP_VERSION='1';
+var APP_VERSION='2';
 
 var TOUCH=window.matchMedia&&matchMedia('(pointer:coarse)').matches;
 var IOS=/iPhone|iPad|iPod/.test(navigator.userAgent);
 var STANDALONE=navigator.standalone||(window.matchMedia&&matchMedia('(display-mode: standalone)').matches);
-var D=null,idb=null,saveT=null;
-var UI={tab:'today',view:null,ed:null,edNew:false,sheet:null,q:'',boardCat:'',arm:null,upd:null,focusSel:null,restore:null,lastDay:null,bx:0};
+var D=null,idb=null,saveT=null,DESK=false;
+var UI={tab:'today',view:null,ed:null,edNew:false,sheet:null,q:'',boardCat:'',arm:null,upd:null,focusSel:null,restore:null,lastDay:null,bx:0,d:{}};
+var REPO='https://github.com/orifjonsultonov11-a11y/tasks/blob/main/worker/worker.js';
+
+/* версия для компьютера: окно от 1024 px — боковое меню, широкие экраны, перетаскивание, клавиши */
+function deskCheck(){var d=window.innerWidth>=1024;if(d!==DESK){DESK=d;document.documentElement.classList.toggle('desk',d);if(D)render()}}
 
 /* ================= утилиты ================= */
 function $(s){return document.querySelector(s)}
@@ -69,7 +73,7 @@ var DAYS={all:'все дни',wd:'будни',we:'выходные'};
 function fresh(){return{v:1,tasks:[],
   cats:[{id:'c-home',name:'Дом',color:1},{id:'c-work',name:'Работа',color:2},{id:'c-study',name:'Учёба',color:3},{id:'c-proj',name:'Проекты',color:7}],
   places:[{id:'p-home',name:'Дом'},{id:'p-work',name:'Работа'}],
-  set:{wip:3,focus:3,stale:{1:1,2:7,3:2,4:14}},lastBackup:null}}
+  set:{wip:3,focus:3,stale:{1:1,2:7,3:2,4:14}},lastBackup:null,del:{},mt:{}}}
 function norm(d){
   var f=fresh();if(!d||typeof d!=='object')return f;
   if(!Array.isArray(d.tasks))d.tasks=[];
@@ -77,6 +81,8 @@ function norm(d){
   if(!Array.isArray(d.places))d.places=f.places;
   d.set=d.set||{};for(var k in f.set)if(d.set[k]==null)d.set[k]=f.set[k];
   for(var q=1;q<=4;q++)if(!d.set.stale[q])d.set.stale[q]=f.set.stale[q];
+  if(!d.del||typeof d.del!=='object')d.del={};
+  if(!d.mt||typeof d.mt!=='object')d.mt={};
   d.tasks.forEach(function(t){if(!Array.isArray(t.subs))t.subs=[];if(!t.st)t.st='todo';if(!t.cr)t.cr=Date.now();if(!t.mv)t.mv=t.cr});
   return d}
 function newTask(o){var n=Date.now(),t={id:uid(),title:'',note:'',cat:null,q:null,st:'todo',due:null,at:null,pl:null,rep:null,subs:[],fd:null,cr:n,mv:n,done:null,nx:null};if(o)for(var k in o)if(o[k]!==undefined)t[k]=o[k];return t}
@@ -119,8 +125,98 @@ function idbOpen(){return new Promise(function(res){try{var r=indexedDB.open('ta
 function idbGet(k){return new Promise(function(res,rej){try{var r=idb.transaction('kv').objectStore('kv').get(k);r.onsuccess=function(){res(r.result)};r.onerror=function(){rej(r.error)}}catch(e){rej(e)}})}
 function idbPut(k,v){return new Promise(function(res,rej){try{var tx=idb.transaction('kv','readwrite');tx.objectStore('kv').put(v,k);tx.oncomplete=function(){res()};tx.onerror=function(){rej(tx.error)}}catch(e){rej(e)}})}
 function lsSave(d){try{localStorage.setItem('tasks-app',JSON.stringify(d))}catch(e){}}
-function persist(){clearTimeout(saveT);saveT=setTimeout(flush,150)}
-function flush(){clearTimeout(saveT);saveT=null;if(!D)return;var d=clone(D);if(idb)idbPut('state',d).catch(function(){lsSave(d)});else lsSave(d)}
+function persist(){MUTN++;clearTimeout(saveT);saveT=setTimeout(flush,150)}
+function flush(){clearTimeout(saveT);saveT=null;if(!D)return;if(stamp()&&syOn()){SY.dirty=true;sySave();sySoon()}var d=clone(D);if(idb)idbPut('state',d).catch(function(){lsSave(d)});else lsSave(d)}
+
+/* ================= синхронизация ================= */
+// Свой Cloudflare Worker (worker/worker.js). Данные шифруются на устройстве (gzip + AES-256-GCM),
+// сервер хранит только шифр. Слияние по записям: у задач, категорий и мест — время изменения u,
+// удалённые — надгробия D.del; настройки set — по D.mt (последний выигрывает).
+// Настройки синхронизации — localStorage tasks-sync {u, k, ek, v, dirty, last, err}, не в D и не в копии.
+var SY=null,SYB=false,syT=null,HS=null,MUTN=0;
+try{SY=JSON.parse(localStorage.getItem('tasks-sync')||'null')}catch(e){}
+function sySave(){try{if(SY)localStorage.setItem('tasks-sync',JSON.stringify(SY));else localStorage.removeItem('tasks-sync')}catch(e){}}
+function syOn(){return!!(SY&&SY.ek&&SY.u&&SY.k&&D)}
+var SYM=['set'];
+function recH(r){return JSON.stringify(r,function(k,v){return k==='u'?undefined:v})}
+function syColl(d){return[['t:',d.tasks],['c:',d.cats],['p:',d.places]]}
+function hsBuild(d){var h={};syColl(d).forEach(function(p){p[1].forEach(function(r){h[p[0]+r.id]=recH(r)})});SYM.forEach(function(k){h['m:'+k]=JSON.stringify(d[k]||null)});return h}
+/* отметить изменения с прошлого сохранения: u у изменённых записей, надгробия у удалённых, mt у настроек */
+function stamp(){
+  if(!HS){HS=hsBuild(D);return false}
+  var now=Date.now(),ch=false,seen={};
+  syColl(D).forEach(function(p){p[1].forEach(function(r){var k=p[0]+r.id,h=recH(r);seen[k]=1;if(HS[k]!==h){r.u=now;HS[k]=h;ch=true;delete D.del[k]}})});
+  Object.keys(HS).forEach(function(k){if(k.slice(0,2)==='m:'||seen[k])return;D.del[k]=now;delete HS[k];ch=true});
+  SYM.forEach(function(k){var h=JSON.stringify(D[k]||null);if(HS['m:'+k]!==h){D.mt[k]=now;HS['m:'+k]=h;ch=true}});
+  var old=now-400*864e5;Object.keys(D.del).forEach(function(k){if(D.del[k]<old)delete D.del[k]});
+  return ch}
+function syPayload(d){return{v:1,tasks:d.tasks,cats:d.cats,places:d.places,del:d.del||{},mt:d.mt||{},set:d.set,lastBackup:d.lastBackup||null}}
+function stable(v){if(Array.isArray(v))return'['+v.map(stable).join(',')+']';if(v&&typeof v==='object')return'{'+Object.keys(v).sort().filter(function(k){return v[k]!==undefined}).map(function(k){return JSON.stringify(k)+':'+stable(v[k])}).join(',')+'}';return JSON.stringify(v===undefined?null:v)}
+function canon(p){var q={};Object.keys(p).forEach(function(k){q[k]=p[k]});['tasks','cats','places'].forEach(function(k){q[k]=(p[k]||[]).slice().sort(function(a,b){return a.id<b.id?-1:a.id>b.id?1:0})});return stable(q)}
+function syMerge(L,R){
+  var M={},del={},mt={},lm=L.mt||{},rm=R.mt||{};Object.keys(L).forEach(function(k){M[k]=L[k]});
+  [L.del||{},R.del||{}].forEach(function(o){Object.keys(o).forEach(function(k){if(!del[k]||o[k]>del[k])del[k]=o[k]})});M.del=del;
+  [['t:','tasks'],['c:','cats'],['p:','places']].forEach(function(p){
+    var m={},order=[];(L[p[1]]||[]).forEach(function(r){m[r.id]=r;order.push(r.id)});
+    (R[p[1]]||[]).forEach(function(r){var o=m[r.id];if(!o){m[r.id]=r;order.push(r.id);return}var a=o.u||0,b=r.u||0;if(b>a||(b===a&&recH(r)>recH(o)))m[r.id]=r});
+    M[p[1]]=order.map(function(id){return m[id]}).filter(function(r){var d=del[p[0]+r.id];return!d||(r.u||0)>d});
+  });
+  Object.keys(lm).concat(Object.keys(rm)).forEach(function(k){mt[k]=Math.max(lm[k]||0,rm[k]||0)});M.mt=mt;
+  if((rm.set||0)>(lm.set||0)&&R.set)M.set=R.set;
+  var a=L.lastBackup||0,b=R.lastBackup||0;M.lastBackup=Math.max(a,b)||null;
+  return norm(M)}
+function u8b64(u){var s='';for(var i=0;i<u.length;i+=0x8000)s+=String.fromCharCode.apply(null,u.subarray(i,i+0x8000));return btoa(s)}
+function b64u8(s){var b=atob(s),a=new Uint8Array(b.length);for(var i=0;i<b.length;i++)a[i]=b.charCodeAt(i);return a}
+function rnd(n){var a=new Uint8Array(n);crypto.getRandomValues(a);return a}
+function syKey(){return crypto.subtle.importKey('raw',b64u8(SY.ek),'AES-GCM',false,['encrypt','decrypt'])}
+async function syEnc(obj){
+  var raw=new TextEncoder().encode(JSON.stringify(obj)),z=0;
+  if(window.CompressionStream){raw=new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());z=1}
+  var iv=rnd(12),ct=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv:iv},await syKey(),raw));
+  return JSON.stringify({a:'aes-gcm',z:z,iv:u8b64(iv),ct:u8b64(ct)})}
+async function syDec(blob){
+  if(!blob)return null;var o=JSON.parse(blob),pt;
+  try{pt=new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM',iv:b64u8(o.iv)},await syKey(),b64u8(o.ct)))}catch(e){throw new Error('wrongkey')}
+  if(o.z)pt=new Uint8Array(await new Response(new Blob([pt]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+  return JSON.parse(new TextDecoder().decode(pt))}
+function syFetch(path,opt,cfg){cfg=cfg||SY;opt=opt||{};opt.headers=opt.headers||{};opt.headers['X-Key']=cfg.k;opt.cache='no-store';
+  return fetch(cfg.u+path,opt).then(function(r){if(r.status===401)throw new Error('key');if(r.status===404)throw new Error('old');if(r.status===500)throw new Error('kv');if(!r.ok&&r.status!==409)throw new Error('http '+r.status);return r.json().then(function(j){j._s=r.status;return j})})}
+function sySoon(ms){clearTimeout(syT);syT=setTimeout(function(){syncNow()},ms==null?3000:ms)}
+function syErrText(e){var m=e&&e.message;return m==='key'?'key':m==='old'?'old':m==='wrongkey'?'wrongkey':m==='kv'?'kv':!navigator.onLine?'Нет интернета':'Нет связи с сервером'}
+/* одна синхронизация: версия → при изменении скачать, объединить, отправить объединённое */
+async function syncNow(opt){
+  opt=opt||{};if(!syOn()||SYB||!navigator.onLine)return;SYB=true;var changed=false;
+  try{
+    if(saveT)flush();
+    var m0=MUTN,ver=await syFetch('/sync/ver');
+    if(ver.v===SY.v&&!SY.dirty&&!opt.force&&!opt.overwrite){SY.last=Date.now();SY.err=null;return}
+    var g=ver.v&&!opt.overwrite?await syFetch('/sync'):{v:ver.v||0,blob:null},rv=g.v||0,R=await syDec(g.blob);
+    for(var tries=0;tries<4;tries++){
+      var M=R?syMerge(D,R):D,P=syPayload(M);
+      if(!R||canon(P)!==canon(R)){
+        var res=await syFetch('/sync',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({base:rv,blob:await syEnc(P),force:!!opt.overwrite})});
+        if(res._s===409){g=await syFetch('/sync');rv=g.v||0;R=await syDec(g.blob);continue}
+        rv=res.v;
+      }
+      if(MUTN!==m0){SY.dirty=true;sySoon(1500);break}
+      if(M!==D){changed=canon(syPayload(D))!==canon(P);D=M;HS=hsBuild(D);flush()}
+      SY.v=rv;SY.dirty=false;SY.last=Date.now();SY.err=null;break;
+    }
+  }catch(e){SY.err=syErrText(e)}
+  finally{SYB=false;sySave();if(changed||(UI.tab==='set'&&UI.view==='sync'))softRender()}
+}
+/* перерисовать, не мешая вводу: если пользователь печатает или открыт редактор — после */
+function softRender(){if(UI.ed||isTyping()){UI.later=true;return}render()}
+/* код подключения: адрес сервера, ключ и ключ шифрования в одной строке */
+function syCode(){return'TSK1:'+btoa(unescape(encodeURIComponent(JSON.stringify({u:SY.u,k:SY.k,e:SY.ek})))).replace(/=+$/,'')}
+function syParse(s){s=String(s||'').trim().replace(/\s+/g,'');var m=s.match(/TSK1:([A-Za-z0-9+/]+)/);if(!m)return null;try{var o=JSON.parse(decodeURIComponent(escape(atob(m[1]+'==='.slice((m[1].length+3)%4)))));return o&&o.u&&o.k&&o.e&&/^(https:\/\/|http:\/\/(localhost|127\.0\.0\.1)[:/])/.test(o.u)?o:null}catch(e){return null}}
+function syUrl(s){s=String(s||'').trim().replace(/\/+$/,'');if(!s)return'';if(!/^https?:\/\//.test(s))s='https://'+s;return/^(https:\/\/[^\s/]+|http:\/\/(localhost|127\.0\.0\.1)(:\d+)?)$/.test(s)?s:''}
+function hmOf(ms){var d=new Date(ms);return pad(d.getHours())+':'+pad(d.getMinutes())}
+function syStatus(plain){
+  if(!SY||!SY.ek)return'Выключена';
+  var e=SY.err;if(e){var t=e==='old'?'Обнови код сервера':e==='wrongkey'?'Другой код шифрования':e==='key'?'Сервер не принял ключ':e==='kv'?'На сервере нет хранилища DATA':e;return plain?t:'<span class="neg">'+esc(t)+'</span>'}
+  var s=SY.last?(ymd(new Date(SY.last))===today()?'сегодня':fdate(ymd(new Date(SY.last))))+' в '+hmOf(SY.last):'ещё не было';
+  return plain?'Включена · '+s:'<span class="pos">Включена</span> · '+s}
 
 /* ================= разбор строки ================= */
 // «Купить лампочку дома после 19 #дом !важно» → место, окно времени, категория, квадрант.
@@ -231,35 +327,37 @@ function viewToday(){
   if(!D.tasks.length){
     return s+'<div class="card"><h3>'+ic('inbox')+'Начни с «Входящих»</h3><p class="small">Выгрузи из головы всё, что висит: дела по дому, работе, учёбе, проектам. Одной строкой, без раздумий. Потом разберёшь по матрице и выберешь главное на день.</p><button class="btn block mt" data-act="tab" data-t="inbox">Записать задачи</button></div>';
   }
+  var L='',R='',L2='';
   var focus=D.tasks.filter(function(t){return t.fd===t0}),fdone=focus.filter(isDone).length;
-  s+='<div class="card"><div class="between"><h3>'+ic('target')+'Фокус дня</h3>'+(focus.length?'<span class="muted">'+fdone+' из '+focus.length+'</span>':'')+'</div>';
-  if(!focus.length)s+='<p class="small">Выбери до '+D.set.focus+' главных задач на сегодня — и начни с них.</p><button class="btn block mt" data-act="pickFocus">Выбрать задачи</button>';
-  else s+='<div class="list mt">'+focus.map(function(t){return trow(t,{check:true})}).join('')+'</div><button class="link" data-act="pickFocus">Изменить фокус</button>';
-  s+='</div>';
+  L+='<div class="card"><div class="between"><h3>'+ic('target')+'Фокус дня</h3>'+(focus.length?'<span class="muted">'+fdone+' из '+focus.length+'</span>':'')+'</div>';
+  if(!focus.length)L+='<p class="small">Выбери до '+D.set.focus+' главных задач на сегодня — и начни с них.</p><button class="btn block mt" data-act="pickFocus">Выбрать задачи</button>';
+  else L+='<div class="list mt">'+focus.map(function(t){return trow(t,{check:true})}).join('')+'</div><button class="link" data-act="pickFocus">Изменить фокус</button>';
+  L+='</div>';
 
   if(h>=18&&focus.length){
     var left=focus.filter(function(t){return!isDone(t)});
-    s+='<div class="card'+(left.length?' warn':'')+'"><h3>Итог дня</h3><p class="small">'+(left.length?'Сделано '+fdone+' из '+focus.length+'. Не страшно — перенеси остальное на завтра или верни в общий список.':'Всё из фокуса сделано. Отличный день!')+'</p>'+
+    L+='<div class="card'+(left.length?' warn':'')+'"><h3>Итог дня</h3><p class="small">'+(left.length?'Сделано '+fdone+' из '+focus.length+'. Не страшно — перенеси остальное на завтра или верни в общий список.':'Всё из фокуса сделано. Отличный день!')+'</p>'+
       (left.length?'<div class="btnrow"><button class="btn sm" data-act="carryFocus">На завтра</button><button class="btn sm ghost" data-act="dropFocus">Убрать из фокуса</button></div>':'')+'</div>';
   }
 
   var stale=D.tasks.filter(function(t){return isStale(t)&&t.fd!==t0}).sort(function(a,b){return a.q-b.q||ageDays(b)-ageDays(a)});
   if(stale.length){
-    s+='<div class="card warn"><div class="wt">'+ic('alert')+'Зависли · '+stale.length+'</div><p class="small">Давно без движения. Реши, что с ними делать.</p>'+stale.slice(0,5).map(staleRow).join('')+(stale.length>5?'<p class="small">И ещё '+plural(stale.length-5,'задача','задачи','задач')+'.</p>':'')+'</div>';
+    R+='<div class="card warn"><div class="wt">'+ic('alert')+'Зависли · '+stale.length+'</div><p class="small">Давно без движения. Реши, что с ними делать.</p>'+stale.slice(0,5).map(staleRow).join('')+(stale.length>5?'<p class="small">И ещё '+plural(stale.length-5,'задача','задачи','задач')+'.</p>':'')+'</div>';
   }
 
   var dl=sortTasks(D.tasks.filter(function(t){return t.st!=='done'&&t.fd!==t0&&((t.due&&t.due<=t0)||(t.at&&t.at.slice(0,10)<=t0))}));
-  if(dl.length)s+='<div class="card"><h3>'+ic('cal')+'Сроки на сегодня</h3><div class="list mt">'+dl.map(function(t){return trow(t,{check:true})}).join('')+'</div></div>';
+  if(dl.length)R+='<div class="card"><h3>'+ic('cal')+'Сроки на сегодня</h3><div class="list mt">'+dl.map(function(t){return trow(t,{check:true})}).join('')+'</div></div>';
 
   var doing=D.tasks.filter(function(t){return t.st==='doing'&&t.fd!==t0&&dl.indexOf(t)<0});
-  if(doing.length)s+='<div class="card"><div class="between"><h3>'+ic('kanban')+'В работе</h3><span class="muted">'+doingN()+' из '+D.set.wip+'</span></div><div class="list mt">'+doing.map(function(t){return trow(t,{check:true,skip:{st:true}})}).join('')+'</div></div>';
+  if(doing.length)R+='<div class="card"><div class="between"><h3>'+ic('kanban')+'В работе</h3><span class="muted">'+doingN()+' из '+D.set.wip+'</span></div><div class="list mt">'+doing.map(function(t){return trow(t,{check:true,skip:{st:true}})}).join('')+'</div></div>';
 
   var ib=D.tasks.filter(isInbox).length;
-  if(ib)s+='<button class="sortbtn" data-act="goSort">'+ic('inbox')+'<b>Разобрать входящие<span>'+plural(ib,'задача ждёт','задачи ждут','задач ждут')+' решения</span></b>'+ic('right')+'</button>';
+  if(ib)L2+='<button class="sortbtn" data-act="goSort">'+ic('inbox')+'<b>Разобрать входящие<span>'+plural(ib,'задача ждёт','задачи ждут','задач ждут')+' решения</span></b>'+ic('right')+'</button>';
 
   var dn=D.tasks.filter(function(t){return t.done&&ymd(new Date(t.done))===t0}).length;
-  if(dn)s+='<p class="small" style="text-align:center">Сегодня сделано: '+dn+'</p>';
-  return s}
+  if(dn)L2+='<p class="small" style="text-align:center">Сегодня сделано: '+dn+'</p>';
+  if(DESK){if(!R)R='<div class="card"><h3>'+ic('check')+'Ничего не горит</h3><p class="small">Нет зависших задач и сроков на сегодня.</p></div>';return s+'<div class="cols"><div>'+L+L2+'</div><div>'+R+'</div></div>'}
+  return s+L+R+L2}
 function staleRow(t){
   var a=ageDays(t),arm=UI.arm==='drop:'+t.id;
   return'<div class="srow"><div data-act="open" data-id="'+t.id+'"><b>'+esc(t.title)+'</b><small>'+(t.st==='doing'?'В работе':'В To Do')+' без движения '+plural(a,'день','дня','дней')+' · '+Q[t.q].n.toLowerCase()+'</small></div>'+
@@ -290,12 +388,12 @@ function viewMatrix(){
   if(ib)s+='<button class="sortbtn" data-act="goSort">'+ic('inbox')+'<b>Разобрать входящие<span>'+plural(ib,'задача','задачи','задач')+' без места в матрице</span></b>'+ic('right')+'</button>';
   s+='<div class="mx"><div></div><div class="mxh">Срочно</div><div class="mxh">Не срочно</div>'+
     '<div class="mxh mxv">Важно</div>'+cell(1)+cell(2)+'<div class="mxh mxv">Не важно</div>'+cell(3)+cell(4)+'</div>';
-  s+='<p class="small" style="margin:12px 4px">Важно — приближает к твоим целям. Срочно — есть срок или последствия, если не сделать скоро. Точка ярче — задача в работе.</p>';
+  s+='<p class="small" style="margin:12px 4px">Важно — приближает к твоим целям. Срочно — есть срок или последствия, если не сделать скоро. Точка ярче — задача в работе.'+(DESK?' Задачи можно перетаскивать между квадратами.':'')+'</p>';
   return s}
 function cell(q){
-  var list=sortTasks(D.tasks.filter(function(t){return t.q===q&&t.st!=='done'})),max=6;
-  return'<div class="cell q'+q+'"><div class="cellh"><div><b>'+Q[q].n+'</b><span>'+Q[q].a+'</span></div>'+(list.length?'<span class="cnt">'+list.length+'</span>':'')+'<button data-act="newIn" data-q="'+q+'" aria-label="Добавить">'+ic('plus')+'</button></div>'+
-    list.slice(0,max).map(function(t){return'<div class="mi" data-act="open" data-id="'+t.id+'"><i class="'+(t.st==='doing'?'doing':'')+'"></i><span>'+esc(t.title)+'</span></div>'}).join('')+
+  var list=sortTasks(D.tasks.filter(function(t){return t.q===q&&t.st!=='done'})),max=DESK?12:6;
+  return'<div class="cell q'+q+'" data-dropq="'+q+'"><div class="cellh"><div><b>'+Q[q].n+'</b><span>'+Q[q].a+'</span></div>'+(list.length?'<span class="cnt">'+list.length+'</span>':'')+'<button data-act="newIn" data-q="'+q+'" aria-label="Добавить">'+ic('plus')+'</button></div>'+
+    list.slice(0,max).map(function(t){return'<div class="mi" data-act="open" data-id="'+t.id+'"'+drag(t)+'><i class="'+(t.st==='doing'?'doing':'')+'"></i><span>'+esc(t.title)+'</span></div>'}).join('')+
     (list.length>max?'<button class="more" data-act="quad" data-q="'+q+'">ещё '+(list.length-max)+'</button>':'')+'</div>'}
 
 /* ================= «Доска» ================= */
@@ -305,20 +403,21 @@ function viewBoard(){
   var todo=sortTasks(D.tasks.filter(function(t){return t.st==='todo'&&t.q&&okc(t)})).sort(function(a,b){return a.q-b.q}),
       doing=D.tasks.filter(function(t){return t.st==='doing'&&okc(t)}).sort(function(a,b){return(a.q||5)-(b.q||5)}),
       done=D.tasks.filter(function(t){return t.st==='done'&&okc(t)&&t.done&&Date.now()-t.done<14*864e5}).sort(function(a,b){return b.done-a.done});
-  var s='<h1>Доска</h1><div class="sub">Цвет полоски — часть матрицы</div>';
+  var s='<h1>Доска</h1><div class="sub">Цвет полоски — часть матрицы'+(DESK?' · карточки можно перетаскивать':'')+'</div>';
   s+='<div class="chips fchips"><button class="chip'+(!cf?' on':'')+'" data-act="bcat" data-v="">Все</button>'+D.cats.map(function(c){return'<button class="chip'+(cf===c.id?' on':'')+'" data-act="bcat" data-v="'+c.id+'"><i class="cdot" style="--cc:'+ccol(c)+'"></i>'+esc(c.name)+'</button>'}).join('')+'</div>';
   var full=doingN()>=D.set.wip;
   s+='<div class="board">'+
-    col('To Do',todo.length,todo.map(function(t){return kcard(t,'<button class="go" data-act="mv" data-id="'+t.id+'" data-to="doing">'+ic('arrow')+'В работу</button>')}).join('')+'<button class="addc" data-act="newIn" data-st="todo">+ Задача</button>')+
-    col('В работе','<span class="'+(full?'full':'')+'">'+doingN()+' / '+D.set.wip+'</span>',doing.map(function(t){return kcard(t,'<button data-act="mv" data-id="'+t.id+'" data-to="todo">'+ic('left')+'To Do</button><button class="go" data-act="mv" data-id="'+t.id+'" data-to="done">'+ic('check')+'Готово</button>')}).join('')||'<div class="empty">Возьми задачу из To Do</div>')+
-    col('Готово',done.length,done.map(function(t){return kcard(t,'<button data-act="mv" data-id="'+t.id+'" data-to="todo">'+ic('undo')+'Вернуть</button>')}).join('')||'<div class="empty">Пока пусто</div>')+
+    col('To Do',todo.length,todo.map(function(t){return kcard(t,'<button class="go" data-act="mv" data-id="'+t.id+'" data-to="doing">'+ic('arrow')+'В работу</button>')}).join('')+'<button class="addc" data-act="newIn" data-st="todo">+ Задача</button>','todo')+
+    col('В работе','<span class="'+(full?'full':'')+'">'+doingN()+' / '+D.set.wip+'</span>',doing.map(function(t){return kcard(t,'<button data-act="mv" data-id="'+t.id+'" data-to="todo">'+ic('left')+'To Do</button><button class="go" data-act="mv" data-id="'+t.id+'" data-to="done">'+ic('check')+'Готово</button>')}).join('')||'<div class="empty">'+(DESK?'Перетащи задачу из To Do':'Возьми задачу из To Do')+'</div>','doing')+
+    col('Готово',done.length,done.map(function(t){return kcard(t,'<button data-act="mv" data-id="'+t.id+'" data-to="todo">'+ic('undo')+'Вернуть</button>')}).join('')||'<div class="empty">Пока пусто</div>','done')+
     '</div>';
   if(done.length)s+='<p class="small" style="margin:6px 4px">В «Готово» — последние 14 дней.</p>';
   return s}
-function col(name,cnt,body){return'<div class="col"><div class="colh"><b>'+name+'</b>'+(typeof cnt==='number'?'<span>'+cnt+'</span>':cnt)+'</div>'+body+'</div>'}
+function drag(t){return DESK?' draggable="true" data-drag="'+t.id+'"':''}
+function col(name,cnt,body,st){return'<div class="col" data-drop="'+st+'"><div class="colh"><b>'+name+'</b>'+(typeof cnt==='number'?'<span>'+cnt+'</span>':cnt)+'</div>'+body+'</div>'}
 function kcard(t,acts){
   var n=t.subs.length,k=t.subs.filter(function(x){return x.d}).length;
-  return'<div class="kc '+qcls(t)+(isDone(t)?' done':'')+'" data-act="open" data-id="'+t.id+'"><b>'+esc(t.title)+'</b>'+tmeta(t,{st:true})+(n?'<div class="prog"><i style="width:'+Math.round(k/n*100)+'%"></i></div>':'')+'<div class="kact">'+acts+'</div></div>'}
+  return'<div class="kc '+qcls(t)+(isDone(t)?' done':'')+'" data-act="open" data-id="'+t.id+'"'+drag(t)+'><b>'+esc(t.title)+'</b>'+tmeta(t,{st:true})+(n?'<div class="prog"><i style="width:'+Math.round(k/n*100)+'%"></i></div>':'')+'<div class="kact">'+acts+'</div></div>'}
 
 /* ================= «Настройки» ================= */
 function navRow(v,title,sub,icn){return'<button class="nrow" data-act="nav" data-v="'+v+'"><span class="nic">'+ic(icn)+'</span><span class="ntx"><b>'+title+'</b><small>'+sub+'</small></span>'+ic('right')+'</button>'}
@@ -328,17 +427,50 @@ function viewSettings(){
   if(UI.view==='rules')return viewRules();
   if(UI.view==='notif')return viewNotif();
   if(UI.view==='backup')return viewBackup();
+  if(UI.view==='sync')return viewSync();
   var s='<h1 style="margin-bottom:16px">Настройки</h1>';
   if(UI.upd)s+='<div class="card upd"><h3>Доступно обновление · версия '+esc(UI.upd.version)+'</h3><ul>'+((UI.upd.releases&&UI.upd.releases[0]&&UI.upd.releases[0].notes)||[]).map(function(n){return'<li>'+esc(n)+'</li>'}).join('')+'</ul><button class="btn block" data-act="doUpd">Обновить</button></div>';
+  if(!STANDALONE&&!IOS&&DESK)s+='<div class="card"><h3>'+ic('phone')+'Установить как приложение</h3><p class="small">В Chrome: меню ⋮ → «Сохранить и поделиться» → «Установить страницу как приложение». Откроется в своём окне, без вкладок браузера.</p></div>';
   if(IOS&&!STANDALONE)s+='<div class="card warn"><div class="wt">'+ic('phone')+'Установи на экран «Домой»</div><p class="small">Safari → «Поделиться» → «На экран „Домой“». Без этого iPhone не даст присылать напоминания и может стереть данные через неделю без открытия.</p></div>';
+  s+='<div class="navgrid">';
+  s+=navRow('sync','Синхронизация',syStatus(true)+(SY&&SY.ek?'':' — телефон и компьютер не связаны'),'repeat');
   s+=navRow('cats','Категории',D.cats.map(function(c){return c.name}).join(', ')||'нет','tag');
   s+=navRow('places','Места',D.places.map(function(p){return p.name}).join(', ')||'нет','pin');
   s+=navRow('rules','Правила','В работе до '+D.set.wip+' · фокус до '+D.set.focus+' · зависшие','sliders');
   s+=navRow('notif','Напоминания','В следующей версии','bell');
   s+=navRow('backup','Резервная копия',D.lastBackup?'Последняя: '+fdate(ymd(new Date(D.lastBackup))):'Ещё не сохранялась','save');
+  s+='</div>';
   var arm=UI.arm==='wipe';
   s+='<button class="btn block ghost danger mt" data-act="wipe">'+(arm?'Нажми ещё раз — удалить всё':'Удалить все данные')+'</button>';
   s+='<div class="ver">Мои задачи · версия '+APP_VERSION+'</div>';
+  return s}
+function guideSteps(){
+  return'<ol class="steps">'+
+    '<li>Зайди на <b>dash.cloudflare.com</b> (бесплатный тариф, можно тот же аккаунт, что для бюджета).</li>'+
+    '<li><b>Storage &amp; Databases → KV → Create</b>, имя <code>tasks-data</code>.</li>'+
+    '<li><b>Workers &amp; Pages → Create → Start with Hello World</b>, имя <code>tasks</code> → <b>Deploy</b>.</li>'+
+    '<li><b>Edit code</b> → удали всё → вставь код сервера (кнопка ниже) → <b>Deploy</b>.</li>'+
+    '<li>У воркера: <b>Settings → Bindings → Add → KV namespace</b>: имя переменной <code>DATA</code>, хранилище <code>tasks-data</code> → <b>Deploy</b>.</li>'+
+    '<li>Скопируй адрес воркера вида <code>https://tasks.имя.workers.dev</code> и вставь сюда.</li></ol>'}
+function viewSync(){
+  var s=backBtn()+'<h1>Синхронизация</h1><div class="sub">Одни и те же задачи на телефоне и компьютере</div>',on=SY&&SY.ek;
+  s+='<div class="card"><p class="small" style="margin-top:0">Изменения с обоих устройств объединяются: добавленное на одном появляется на другом, удалённое удаляется. Если одну задачу изменили на двух устройствах, остаётся последняя правка.</p><p class="small">Данные лежат на <b>твоём</b> сервере Cloudflare <b>в зашифрованном виде</b>: ключ шифрования есть только на твоих устройствах, сервер и Cloudflare прочитать задачи не могут.</p></div>';
+  if(on){
+    var e=SY.err;
+    if(e==='old'||e==='kv')s+='<div class="card warn"><div class="wt">'+(e==='kv'?'На сервере нет хранилища':'Сервер не отвечает как нужно')+'</div><p class="small">'+(e==='kv'?'Привяжи KV к воркеру: Settings → Bindings → Add → KV namespace, имя переменной DATA → Deploy.':'Проверь адрес и обнови код сервера: «Скопировать код сервера» → Cloudflare → воркер → Edit code → вставить → Deploy.')+'</p><button class="btn sm mt" data-act="copyWorker">Скопировать код сервера</button></div>';
+    if(e==='wrongkey')s+='<div class="card warn"><div class="wt">На сервере данные с другим кодом</div><p class="small">Их зашифровали другим кодом подключения. Подключи это устройство кодом с того устройства, где синхронизация включена первой, или начни заново — тогда данные на сервере заменятся данными этого устройства.</p><button class="btn sm mt'+(UI.arm==='syover'?' danger':'')+'" data-act="syOver">'+(UI.arm==='syover'?'Точно заменить?':'Начать заново с этого устройства')+'</button></div>';
+    if(e==='key')s+='<div class="card warn"><div class="wt">Сервер не принял ключ</div><p class="small">У этого сервера уже другой ключ. Подключи устройство кодом с первого устройства.</p></div>';
+    s+='<div class="card"><div class="srule"><span>Состояние</span><b style="font-weight:600">'+syStatus()+'</b></div><div class="srule"><span>Сервер</span><small style="max-width:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(SY.u.replace(/^https?:\/\//,''))+'</small></div><button class="btn block mt" data-act="syNow"'+(SYB?' disabled':'')+'>'+(SYB?'Синхронизирую…':'Синхронизировать сейчас')+'</button></div>';
+    s+='<div class="card"><h3>Подключить другое устройство</h3><p class="small">На другом устройстве: «Настройки» → «Синхронизация» → «Подключить по коду» — и вставь этот код. Удобно переслать себе в «Избранное» Telegram, а потом удалить сообщение.</p>'+
+      (UI.syShow?'<div class="codebox mt">'+esc(syCode())+'</div><button class="btn block mt" data-act="syCopy">Скопировать код</button>':'<button class="btn ghost block mt" data-act="syShow">Показать код</button>')+
+      '<p class="small">Код — это ключ к твоим задачам. Никому его не показывай.</p></div>';
+    s+='<button class="btn block ghost danger" data-act="syOff">'+(UI.arm==='syoff'?'Точно выключить? Нажми ещё раз':'Выключить на этом устройстве')+'</button><p class="small" style="margin:6px 4px">Задачи на этом устройстве останутся, просто перестанут обмениваться.</p>';
+    return s}
+  s+='<div class="card"><h3>Уже включено на другом устройстве?</h3><p class="small">Там «Показать код» → «Скопировать», здесь вставь. Задачи этого устройства объединятся с теми.</p><textarea class="note mt" data-k="sycode" rows="3" placeholder="TSK1:…" autocomplete="off" spellcheck="false">'+esc(UI.d.sycode||'')+'</textarea><button class="btn block mt" data-act="syJoin">Подключить по коду</button></div>';
+  s+='<div class="card"><h3>Первое устройство: свой сервер</h3><p class="small">Один раз, минут 5. Удобнее делать на компьютере.</p>'+guideSteps()+
+    '<button class="btn ghost block mt" data-act="copyWorker">Скопировать код сервера</button>'+
+    '<input class="fin mt" style="width:100%" data-k="syurl" placeholder="https://tasks.имя.workers.dev" value="'+esc(UI.d.syurl||'')+'" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="url">'+
+    '<button class="btn block mt" data-act="syStart"'+(UI.syBusy?' disabled':'')+'>'+(UI.syBusy?'Проверяю сервер…':'Включить синхронизацию')+'</button></div>';
   return s}
 function backBtn(){return'<button class="back" data-act="back">'+ic('left')+'Настройки</button>'}
 function viewCats(){
@@ -431,15 +563,16 @@ function rank(t){var t0=today();if(t.fd===t0)return 0;if(t.st==='doing')return 1
 var TABS=[['today','Сегодня','sun'],['inbox','Входящие','inbox'],['matrix','Матрица','grid'],['board','Доска','kanban'],['set','Настройки','sliders']];
 function tabbar(){
   var ib=D.tasks.filter(isInbox).length;
-  return'<nav class="tabbar">'+TABS.map(function(t){
-    var extra=t[0]==='inbox'&&ib?'<span class="badge">'+ib+'</span>':t[0]==='set'&&UI.upd?'<span class="dot"></span>':'';
-    return'<button class="'+(UI.tab===t[0]?'on':'')+'" data-act="tab" data-t="'+t[0]+'">'+ic(t[2])+t[1]+extra+'</button>'}).join('')+'</nav>'}
+  return'<nav class="tabbar"><div class="brand"><img src="icon-192.png" alt="">Мои задачи</div><button class="sidebtn" data-act="fab">'+ic('plus')+'Новая задача</button><div class="sidesep"></div>'+TABS.map(function(t,i){
+    var extra=t[0]==='inbox'&&ib?'<span class="badge">'+ib+'</span>':t[0]==='set'&&(UI.upd||(SY&&SY.err))?'<span class="dot"></span>':'';
+    return'<button class="'+(UI.tab===t[0]?'on':'')+'" data-act="tab" data-t="'+t[0]+'">'+ic(t[2])+t[1]+extra+'<kbd>'+(i+1)+'</kbd></button>'}).join('')+
+    '<div class="sidehelp">'+(SY&&SY.ek?'<div class="sync">'+ic('repeat')+'<span>'+syStatus()+'</span></div>':'')+'<b>N</b> — новая задача<br><b>/</b> — запись во «Входящие»<br><b>1–5</b> — вкладки<br><b>Esc</b> — закрыть<br><b>Ctrl+Enter</b> — сохранить<br>В разборе: <b>1–4</b> — квадрант, <b>→</b> — пропустить</div></nav>'}
 function render(){
   if(!D){$('#app').innerHTML='';return}
   var b=$('.board');if(b)UI.bx=b.scrollLeft;
   var v=UI.tab==='inbox'?viewInbox():UI.tab==='matrix'?viewMatrix():UI.tab==='board'?viewBoard():UI.tab==='set'?viewSettings():viewToday();
   var fab=UI.tab==='today'||UI.tab==='matrix'||UI.tab==='board';
-  $('#app').innerHTML='<div class="wrap">'+v+'</div>'+(fab?'<button class="fab" data-act="fab" aria-label="Новая задача">'+ic('plus')+'</button>':'')+tabbar();
+  $('#app').innerHTML='<div class="wrap w-'+UI.tab+(UI.tab==='set'&&UI.view?' w-sub':'')+'">'+v+'</div>'+(fab?'<button class="fab" data-act="fab" aria-label="Новая задача">'+ic('plus')+'</button>':'')+tabbar();
   b=$('.board');if(b)b.scrollLeft=UI.bx;
   renderOv(true)}
 function renderOv(fromRender){
@@ -530,7 +663,7 @@ A.num=function(el){var k=el.dataset.k,d=+el.dataset.d;
   else if(k==='focus')D.set.focus=Math.max(1,Math.min(7,D.set.focus+d));
   else if(k==='stale'){var q=+el.dataset.q;D.set.stale[q]=Math.max(1,Math.min(60,D.set.stale[q]+d))}
   persist()};
-A.wipe=function(){if(UI.arm!=='wipe'){UI.arm='wipe';return}D=fresh();UI.arm=null;UI.tab='today';UI.view=null;persist();toast('Все данные удалены')};
+A.wipe=function(){if(UI.arm!=='wipe'){UI.arm='wipe';return}if(SY){SY=null;sySave()}HS=null;D=fresh();UI.arm=null;UI.tab='today';UI.view=null;persist();toast('Все данные удалены')};
 A.exportB=function(){
   var name='tasks-'+today()+'.json',json=JSON.stringify({app:'tasks',v:1,exported:new Date().toISOString(),data:D});
   function done(){D.lastBackup=Date.now();persist();render()}
@@ -541,11 +674,35 @@ A.restoreGo=function(){D=norm(UI.restore.data);UI.restore=null;persist();toast('
 A.restoreNo=function(){UI.restore=null};
 A.doUpd=async function(){try{var reg=navigator.serviceWorker&&await navigator.serviceWorker.getRegistration();if(reg)await reg.update();var ks=await caches.keys();await Promise.all(ks.map(function(k){return caches.delete(k)}))}catch(e){}location.reload();return false};
 
+/* синхронизация */
+function copyText(t,ok){try{navigator.clipboard.writeText(t).then(function(){toast(ok)},function(){toast('Не скопировалось')})}catch(e){toast('Не скопировалось')}}
+A.copyWorker=function(){
+  var p=fetch(new URL('worker/worker.js',location.href).href,{cache:'no-store'}).then(function(r){if(!r.ok)throw 0;return r.text()});
+  function fail(){toast('Не скопировалось — открываю код');setTimeout(function(){window.open(REPO,'_blank')},800)}
+  try{
+    if(window.ClipboardItem&&navigator.clipboard&&navigator.clipboard.write){navigator.clipboard.write([new ClipboardItem({'text/plain':p.then(function(t){return new Blob([t],{type:'text/plain'})})})]).then(function(){toast('Код сервера скопирован')},fail);return false}
+    p.then(function(t){return navigator.clipboard.writeText(t)}).then(function(){toast('Код сервера скопирован')},fail);
+  }catch(e){fail()}
+  return false};
+A.syStart=function(){
+  var u=syUrl(UI.d.syurl);if(!u){toast('Вставь адрес сервера: https://…workers.dev');return false}
+  var cfg={u:u,k:u8b64(rnd(18)).replace(/[+/=]/g,'x'),ek:u8b64(rnd(32))};UI.syBusy=true;
+  syFetch('/ping',null,cfg).then(function(){
+    SY={u:cfg.u,k:cfg.k,ek:cfg.ek,v:0,dirty:true};sySave();UI.syBusy=false;UI.d.syurl='';toast('Синхронизация включена');flush();return syncNow({force:true})
+  }).catch(function(e){UI.syBusy=false;var m=syErrText(e);toast(m==='key'?'У сервера уже другой ключ — подключи по коду с первого устройства':m==='kv'?'Привяжи к воркеру KV с именем DATA':m==='old'?'По этому адресу не тот сервер — проверь код и адрес':m);render()});
+};
+A.syJoin=function(){var o=syParse(UI.d.sycode);if(!o){toast('Не похоже на код подключения (TSK1:…)');return false}SY={u:o.u,k:o.k,ek:o.e,v:0,dirty:true};sySave();UI.d.sycode='';flush();syncNow({force:true});toast('Подключаю…')};
+A.syNow=function(){syncNow({force:true});setTimeout(render,50)};
+A.syShow=function(){UI.syShow=true};
+A.syCopy=function(){copyText(syCode(),'Код скопирован');return false};
+A.syOff=function(){if(UI.arm!=='syoff'){UI.arm='syoff';return}UI.arm=null;SY=null;sySave();UI.syShow=false;toast('Синхронизация выключена на этом устройстве')};
+A.syOver=function(){if(UI.arm!=='syover'){UI.arm='syover';return}UI.arm=null;syncNow({overwrite:true});toast('Заменяю данные на сервере…')};
+
 /* ================= события ================= */
 document.addEventListener('click',function(e){
   var el=e.target.closest('[data-act]');if(!el||el.disabled)return;
   var f=A[el.dataset.act];if(!f)return;
-  if(el.dataset.act!=='wipe'&&el.dataset.act!=='stDrop'&&el.dataset.act!=='delEd'&&el.dataset.act!=='catDel'&&el.dataset.act!=='placeDel')UI.arm=null;
+  if(['wipe','stDrop','delEd','catDel','placeDel','syOff','syOver'].indexOf(el.dataset.act)<0)UI.arm=null;
   var r=f(el,e);
   if(r==='ov')renderOv();else if(r!==false)render();
   if(r!=='ov'&&r!==false&&UI.focusSel){var x=$(UI.focusSel);UI.focusSel=null;if(x)x.focus()}
@@ -553,6 +710,7 @@ document.addEventListener('click',function(e){
 document.addEventListener('input',function(e){
   var el=e.target,d=el.dataset;
   if(el.id==='qin'){UI.q=el.value;var p=$('#qprev');if(p)p.innerHTML=prevHtml();return}
+  if(d.k){UI.d[d.k]=el.value;return}
   if(!UI.ed)return;
   if(d.e){UI.ed[d.e]=(d.e==='title'||d.e==='note')?el.value:(el.value||null);return}
   if(d.sub!=null){UI.ed.subs[+d.sub].t=el.value;return}
@@ -572,8 +730,35 @@ document.addEventListener('keydown',function(e){
   if(e.key==='Enter'&&el.id==='newsub'){e.preventDefault();if(A.subAdd()==='ov')renderOv();return}
   if(e.key==='Enter'&&el.dataset&&el.dataset.sub!=null){e.preventDefault();var ns=$('#newsub');if(ns)ns.focus();return}
   if(e.key==='Enter'&&(el.id==='newcat'||el.id==='newplace')){e.preventDefault();if((el.id==='newcat'?A.catAdd():A.placeAdd())!==false)render();var n=$('#'+el.id);if(n)n.focus();return}
-  if(e.key==='Escape'&&(UI.ed||UI.sheet)){A.closeOv();render()}
+  if(e.key==='Escape'&&(UI.ed||UI.sheet)){A.closeOv();render();return}
+  if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)&&UI.ed){e.preventDefault();var r=A.saveEd();if(r==='ov')renderOv();else render();return}
+  if(e.key==='Escape'&&UI.tab==='set'&&UI.view&&!isTyping()){A.back();render();return}
+  if(isTyping()||e.ctrlKey||e.metaKey||e.altKey||UI.ed)return;
+  if(UI.sheet){
+    if(UI.sheet.k!=='sort')return;
+    var cur=sortCur();if(!cur)return;
+    if('1234'.indexOf(e.key)>=0&&e.key.length===1){e.preventDefault();A.sortQ({dataset:{id:cur.id,q:e.key}});render();return}
+    if(e.key==='ArrowRight'||e.key===' '){e.preventDefault();A.sortSkip();renderOv();return}
+    if(e.key==='Delete'){e.preventDefault();A.sortDel({dataset:{id:cur.id}});render();return}
+    return}
+  var k=e.key.toLowerCase();
+  if(k==='n'||k==='т'||k==='+'){e.preventDefault();A.fab();renderOv();return}
+  if(k==='/'||k==='.'){e.preventDefault();UI.tab='inbox';UI.view=null;UI.focusSel='#qin';render();return}
+  if('12345'.indexOf(e.key)>=0&&e.key.length===1){e.preventDefault();A.tab({dataset:{t:TABS[+e.key-1][0]}});render()}
 });
+function sortCur(){var list=D.tasks.filter(isInbox).sort(function(a,b){return a.cr-b.cr});return list[Math.min(UI.sheet.i||0,list.length-1)]||null}
+
+/* перетаскивание мышью (компьютер): доска — между колонками, матрица — между квадратами */
+var dragId=null;
+document.addEventListener('dragstart',function(e){var el=e.target.closest&&e.target.closest('[data-drag]');if(!el)return;dragId=el.dataset.drag;el.classList.add('dragging');try{e.dataTransfer.setData('text/plain',dragId);e.dataTransfer.effectAllowed='move'}catch(x){}});
+document.addEventListener('dragend',function(){dragId=null;document.querySelectorAll('.dragging,.over').forEach(function(x){x.classList.remove('dragging','over')})});
+document.addEventListener('dragover',function(e){if(!dragId)return;var z=e.target.closest&&e.target.closest('[data-drop],[data-dropq]');if(!z)return;e.preventDefault();document.querySelectorAll('.over').forEach(function(x){if(x!==z)x.classList.remove('over')});z.classList.add('over')});
+document.addEventListener('drop',function(e){
+  var z=e.target.closest&&e.target.closest('[data-drop],[data-dropq]'),t=dragId&&byId(dragId);dragId=null;if(!z||!t)return;e.preventDefault();
+  if(z.dataset.dropq){var q=+z.dataset.dropq;if(t.q!==q){t.q=q;t.mv=Date.now();persist();toast('→ '+Q[q].n)}}
+  else{var to=z.dataset.drop;if(to===t.st){render();return}if(to==='todo'&&!t.q)t.q=4;if(setSt(t,to)){persist();if(to==='done')toast(t.rep?'Готово. Следующая — '+REP[t.rep]:'Готово!')}}
+  render()});
+document.addEventListener('focusout',function(){setTimeout(function(){if(UI.later&&!UI.ed&&!isTyping()){UI.later=false;render()}},0)});
 
 /* iOS не слушается user-scalable=no — блокируем масштаб вручную */
 ['gesturestart','gesturechange','gestureend'].forEach(function(n){document.addEventListener(n,function(e){e.preventDefault()},{passive:false})});
@@ -588,7 +773,9 @@ function checkUpdate(){
 function tick(){
   if(UI.lastDay!==today()){UI.lastDay=today();if(!UI.ed&&!UI.sheet&&!isTyping())render()}
 }
-document.addEventListener('visibilitychange',function(){if(document.visibilityState==='hidden')flush();else{checkUpdate();tick()}});
+document.addEventListener('visibilitychange',function(){if(document.visibilityState==='hidden')flush();else{checkUpdate();tick();syncNow()}});
+window.addEventListener('resize',deskCheck);
+window.addEventListener('online',function(){syncNow()});
 window.addEventListener('pagehide',flush);
 
 /* ================= запуск ================= */
@@ -597,12 +784,13 @@ async function init(){
   var d=null;
   if(idb){try{d=await idbGet('state')}catch(e){}}
   if(!d){try{d=JSON.parse(localStorage.getItem('tasks-app')||'null')}catch(e){}}
-  D=norm(d||fresh());UI.lastDay=today();
-  render();
+  D=norm(d||fresh());HS=hsBuild(D);UI.lastDay=today();
+  deskCheck();render();
   try{if(navigator.storage&&navigator.storage.persist)navigator.storage.persist()}catch(e){}
   if('serviceWorker' in navigator&&location.protocol!=='file:')navigator.serviceWorker.register('sw.js').catch(function(){});
   checkUpdate();setInterval(checkUpdate,120000);setInterval(tick,30000);
+  syncNow();setInterval(function(){if(document.visibilityState==='visible')syncNow()},60000);
 }
-window.__tasks={get D(){return D},UI:UI,parse:parse,fromParse:fromParse,render:render,save:flush};
+window.__tasks={get D(){return D},get SY(){return SY},UI:UI,parse:parse,fromParse:fromParse,render:render,save:flush,sync:function(o){return syncNow(o)}};
 init();
 })();
