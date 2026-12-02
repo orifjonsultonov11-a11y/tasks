@@ -1,7 +1,7 @@
 /* Мои задачи — вся логика. ES5-стиль, IIFE, без фреймворков и сборки. */
 (function(){
 'use strict';
-var APP_VERSION='2.1';
+var APP_VERSION='2.2';
 
 var TOUCH=window.matchMedia&&matchMedia('(pointer:coarse)').matches;
 var IOS=/iPhone|iPad|iPod/.test(navigator.userAgent);
@@ -492,8 +492,36 @@ function viewPlaces(){
   var s=backBtn()+'<h1>Места</h1><div class="sub">Где напоминать о задачах</div><div class="card">';
   s+=D.places.map(function(p){var arm=UI.arm==='pl:'+p.id,n=D.tasks.filter(function(t){return t.pl&&t.pl.id===p.id&&t.st!=='done'}).length;return'<div class="erow"><span class="nic" style="width:30px;display:grid;place-items:center;color:var(--muted)">'+ic('pin')+'</span><input class="fin" data-pn="'+p.id+'" value="'+esc(p.name)+'"><small class="muted">'+(n||'')+'</small><button class="x'+(arm?' neg':'')+'" data-act="placeDel" data-id="'+p.id+'" aria-label="Удалить">'+(arm?'Да?':ic('trash'))+'</button></div>'}).join('');
   s+='<div class="erow"><input class="fin" id="newplace" placeholder="Например: Спортзал, Дача, Офис"><button class="btn sm" data-act="placeAdd">Добавить</button></div></div>';
-  s+='<div class="card"><h3>'+ic('pin')+'Как это будет работать</h3><p class="small">Точку на карте и радиус ты задаёшь в «Командах» iPhone: для каждого места — автоматизация «Прибытие» и «Уход». Она сообщает твоему серверу «пришёл: Дом», сервер присылает push, а приложение показывает задачи этого места — с учётом окна времени («дома после 19:00»). Тексты задач остаются на телефоне.</p><p class="small">Подключение — в следующей версии. Места в задачах можно ставить уже сейчас.</p></div>';
+  s+=viewSignals();
   s+='<p class="small" style="margin:0 4px">В строке ввода: «дома», «на работе», «в спортзале» или <b>@</b>название.</p>';
+  return s}
+/* сигналы «пришёл / ушёл» из «Команд» iPhone (шаг 1 напоминаний по месту: проверка, что сигнал доходит) */
+function locLink(p,e){return SY.u+'/at/'+encodeURIComponent(SY.k)+'/'+p.id+'/'+e}
+function locLoad(){
+  if(!syOn())return;UI.locBusy=true;
+  syFetch('/loc').then(function(j){UI.loc={cur:j.cur,log:j.log||[],t:Date.now()};UI.locErr=null}).catch(function(e){UI.locErr=syErrText(e)})
+    .then(function(){UI.locBusy=false;if(UI.tab==='set'&&UI.view==='places')softRender()})}
+function whenTxt(t){var d=ymd(new Date(t));return(d===today()?'сегодня':fdate(d))+' в '+hmOf(t)}
+function viewSignals(){
+  var s='<div class="card"><h3>'+ic('repeat')+'Сигналы из «Команд»</h3>';
+  if(!syOn())return s+'<p class="small">Ссылки для «Команд» ведут на твой сервер — сначала включи синхронизацию.</p><button class="btn block ghost mt" data-act="nav" data-v="sync">Открыть «Синхронизацию»</button></div>';
+  if(UI.locErr==='old')return s+'<p class="small">На сервере старый код — в нём нет приёма сигналов. Скопируй код сервера → Cloudflare → воркер → Edit code → выдели всё и вставь → Deploy.</p><button class="btn block mt" data-act="copyWorker">Скопировать код сервера</button><button class="btn block ghost mt" data-act="locRefresh">Проверить снова</button></div>';
+  var L=UI.loc,cur=L&&L.cur,last=function(pid,e){var r=null;(L&&L.log||[]).forEach(function(x){if(x.p===pid&&x.e===e)r=x});return r};
+  if(L){var cp=cur&&placeOf(cur.p);s+='<p class="small">'+(cur?'Последний сигнал: <b>'+(cur.e==='in'?'пришёл':'ушёл')+' — '+esc(cp?cp.name:cur.p)+'</b>, '+whenTxt(cur.t):'Сигналов ещё не было. Настрой автоматизации ниже и выйди из дома или зайди в него.')+'</p>'}
+  else s+='<p class="small">'+(UI.locErr?'<span class="neg">'+esc(UI.locErr)+'</span>':'Загружаю…')+'</p>';
+  s+=D.places.map(function(p){
+    var a=last(p.id,'in'),b=last(p.id,'out');
+    return'<div class="sig"><div class="between"><b>'+esc(p.name)+'</b><small class="muted">'+(a||b?'':'нет сигналов')+'</small></div>'+
+      (a||b?'<div class="sigt"><span>'+ic('arrow')+'пришёл: '+(a?whenTxt(a.t):'—')+'</span><span>'+ic('undo')+'ушёл: '+(b?whenTxt(b.t):'—')+'</span></div>':'')+
+      '<div class="btnrow"><button class="btn sm ghost" data-act="locCopy" data-id="'+p.id+'" data-e="in">Ссылка «Пришёл»</button><button class="btn sm ghost" data-act="locCopy" data-id="'+p.id+'" data-e="out">Ссылка «Ушёл»</button></div></div>'}).join('');
+  s+='<button class="btn block mt" data-act="locRefresh"'+(UI.locBusy?' disabled':'')+'>'+(UI.locBusy?'Проверяю…':'Обновить')+'</button></div>';
+  s+='<div class="card"><h3>'+ic('phone')+'Настройка в «Командах»</h3><ol class="steps">'+
+    '<li>«Команды» → <b>Автоматизация</b> → «+» → <b>Прибытие</b>. Выбери адрес на карте, радиус 100–200 м.</li>'+
+    '<li>Включи <b>«Запускать сразу»</b>, чтобы iPhone не спрашивал подтверждение.</li>'+
+    '<li>Добавь действие <b>«Получить содержимое URL»</b> и вставь ссылку «Пришёл» этого места (кнопка выше).</li>'+
+    '<li>Так же — автоматизация <b>Уход</b> со ссылкой «Ушёл».</li>'+
+    '<li>Выйди из дома и вернись, потом нажми «Обновить»: здесь появится время сигнала.</li></ol>'+
+    '<p class="small">Ссылка — это ключ к серверу: по ней можно только отметить «пришёл/ушёл», задачи по ней не видны. Никому её не показывай. Сейчас это проверка, что сигнал доходит; уведомления с задачами — следующим шагом.</p></div>';
   return s}
 function stepper(key,val,q){return'<div class="step"><button data-act="num" data-k="'+key+'"'+(q?' data-q="'+q+'"':'')+' data-d="-1">−</button><b>'+val+'</b><button data-act="num" data-k="'+key+'"'+(q?' data-q="'+q+'"':'')+' data-d="1">+</button></div>'}
 function viewRules(){
@@ -660,7 +688,9 @@ A.saveEd=function(){
 A.delEd=function(){var id=UI.ed.id;if(UI.arm!=='del:'+id){UI.arm='del:'+id;return'ov'}D.tasks=D.tasks.filter(function(t){return t.id!==id});UI.ed=null;UI.arm=null;persist();toast('Удалено')};
 
 /* настройки */
-A.nav=function(el){UI.view=el.dataset.v;UI.arm=null;window.scrollTo(0,0)};
+A.nav=function(el){UI.view=el.dataset.v;UI.arm=null;window.scrollTo(0,0);if(UI.view==='places')locLoad()};
+A.locRefresh=function(){locLoad()};
+A.locCopy=function(el){var p=placeOf(el.dataset.id);if(!p||!syOn())return false;copyText(locLink(p,el.dataset.e),'Ссылка «'+(el.dataset.e==='in'?'Пришёл':'Ушёл')+'» для «'+p.name+'» скопирована');return false};
 A.back=function(){UI.view=null;UI.arm=null;UI.restore=null;window.scrollTo(0,0)};
 A.catAdd=function(){var i=$('#newcat'),v=i.value.trim();if(!v)return false;var used=D.cats.map(function(c){return c.color}),col=1;for(var k=1;k<=8;k++)if(used.indexOf(k)<0){col=k;break}D.cats.push({id:'c-'+uid(),name:v,color:col});persist()};
 A.catColor=function(el){var c=catOf(el.dataset.id);c.color=c.color%8+1;persist()};
@@ -783,7 +813,7 @@ function checkUpdate(){
 function tick(){
   if(UI.lastDay!==today()){UI.lastDay=today();if(!UI.ed&&!UI.sheet&&!isTyping())render()}
 }
-document.addEventListener('visibilitychange',function(){if(document.visibilityState==='hidden')flush();else{checkUpdate();tick();syncNow()}});
+document.addEventListener('visibilitychange',function(){if(document.visibilityState==='hidden')flush();else{checkUpdate();tick();syncNow();if(UI.tab==='set'&&UI.view==='places')locLoad()}});
 window.addEventListener('resize',deskCheck);
 window.addEventListener('online',function(){syncNow()});
 window.addEventListener('pagehide',flush);
