@@ -1,7 +1,7 @@
 /* Мои задачи — вся логика. ES5-стиль, IIFE, без фреймворков и сборки. */
 (function(){
 'use strict';
-var APP_VERSION='2';
+var APP_VERSION='2.2';
 
 var TOUCH=window.matchMedia&&matchMedia('(pointer:coarse)').matches;
 var IOS=/iPhone|iPad|iPod/.test(navigator.userAgent);
@@ -180,9 +180,17 @@ async function syDec(blob){
   if(o.z)pt=new Uint8Array(await new Response(new Blob([pt]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
   return JSON.parse(new TextDecoder().decode(pt))}
 function syFetch(path,opt,cfg){cfg=cfg||SY;opt=opt||{};opt.headers=opt.headers||{};opt.headers['X-Key']=cfg.k;opt.cache='no-store';
-  return fetch(cfg.u+path,opt).then(function(r){if(r.status===401)throw new Error('key');if(r.status===404)throw new Error('old');if(r.status===500)throw new Error('kv');if(!r.ok&&r.status!==409)throw new Error('http '+r.status);return r.json().then(function(j){j._s=r.status;return j})})}
+  return fetch(cfg.u+path,opt).then(function(r){if(r.status===401)throw new Error('key');if(r.status===404)throw new Error('old');if(r.status===500)return r.json().catch(function(){return{}}).then(function(j){throw new Error(j.error==='kv'?'kv':'exc:'+(j.note||'ошибка сервера'))});if(!r.ok&&r.status!==409)throw new Error('http '+r.status);return r.json().then(function(j){j._s=r.status;return j})})}
 function sySoon(ms){clearTimeout(syT);syT=setTimeout(function(){syncNow()},ms==null?3000:ms)}
-function syErrText(e){var m=e&&e.message;return m==='key'?'key':m==='old'?'old':m==='wrongkey'?'wrongkey':m==='kv'?'kv':!navigator.onLine?'Нет интернета':'Нет связи с сервером'}
+function syErrText(e){var m=e&&e.message||'';return m==='key'||m==='old'||m==='wrongkey'||m==='kv'?m:m.slice(0,4)==='exc:'?'Ошибка на сервере: '+m.slice(4):!navigator.onLine?'Нет интернета':'Нет связи с сервером'}
+/* подсказка, что делать при ошибке подключения: открыть адрес/ping и посмотреть ответ */
+function syHelp(err,u){
+  if(err==='key'||err==='wrongkey'||err==='Нет интернета')return'';
+  var t=err==='kv'?'К воркеру не привязано KV-хранилище: Settings → Bindings → Add → <b>KV namespace</b> (именно KV, не D1 и не R2), имя переменной <code>DATA</code>, хранилище <code>tasks-data</code> → Deploy.':
+    err==='old'?'По этому адресу отвечает не тот сервер. Проверь адрес и что код сервера вставлен и развёрнут (Deploy).':
+    err.indexOf('Ошибка на сервере')===0?'Сервер работает, но упал с ошибкой: «'+esc(err.slice(19))+'». Пришли этот текст Claude.':
+    'Браузер не смог прочитать ответ сервера. Открой проверку ниже: <b>{"error":"key"}</b> — сервер в порядке; <b>Hello World</b> — код не развёрнут (Edit code → вставить → Deploy); <b>Error 1101</b> — вставь код сервера заново целиком, с новой версии сервер сам напишет причину; не открывается — неверный адрес или он ещё не заработал (подожди 2–3 минуты).';
+  return'<div class="card warn"><div class="wt">'+ic('alert')+esc(err==='kv'?'Нет хранилища DATA':err==='old'?'Не тот сервер':err.indexOf('Ошибка на сервере')===0?'Ошибка на сервере':err)+'</div><p class="small">'+t+'</p>'+(u?'<a class="btn sm ghost mt" style="text-decoration:none" href="'+esc(u)+'/ping" target="_blank" rel="noopener">Открыть проверку '+esc(u.replace(/^https?:\/\//,''))+'/ping</a>':'')+'</div>'}
 /* одна синхронизация: версия → при изменении скачать, объединить, отправить объединённое */
 async function syncNow(opt){
   opt=opt||{};if(!syOn()||SYB||!navigator.onLine)return;SYB=true;var changed=false;
@@ -457,7 +465,7 @@ function viewSync(){
   s+='<div class="card"><p class="small" style="margin-top:0">Изменения с обоих устройств объединяются: добавленное на одном появляется на другом, удалённое удаляется. Если одну задачу изменили на двух устройствах, остаётся последняя правка.</p><p class="small">Данные лежат на <b>твоём</b> сервере Cloudflare <b>в зашифрованном виде</b>: ключ шифрования есть только на твоих устройствах, сервер и Cloudflare прочитать задачи не могут.</p></div>';
   if(on){
     var e=SY.err;
-    if(e==='old'||e==='kv')s+='<div class="card warn"><div class="wt">'+(e==='kv'?'На сервере нет хранилища':'Сервер не отвечает как нужно')+'</div><p class="small">'+(e==='kv'?'Привяжи KV к воркеру: Settings → Bindings → Add → KV namespace, имя переменной DATA → Deploy.':'Проверь адрес и обнови код сервера: «Скопировать код сервера» → Cloudflare → воркер → Edit code → вставить → Deploy.')+'</p><button class="btn sm mt" data-act="copyWorker">Скопировать код сервера</button></div>';
+    if(e)s+=syHelp(e,SY.u);
     if(e==='wrongkey')s+='<div class="card warn"><div class="wt">На сервере данные с другим кодом</div><p class="small">Их зашифровали другим кодом подключения. Подключи это устройство кодом с того устройства, где синхронизация включена первой, или начни заново — тогда данные на сервере заменятся данными этого устройства.</p><button class="btn sm mt'+(UI.arm==='syover'?' danger':'')+'" data-act="syOver">'+(UI.arm==='syover'?'Точно заменить?':'Начать заново с этого устройства')+'</button></div>';
     if(e==='key')s+='<div class="card warn"><div class="wt">Сервер не принял ключ</div><p class="small">У этого сервера уже другой ключ. Подключи устройство кодом с первого устройства.</p></div>';
     s+='<div class="card"><div class="srule"><span>Состояние</span><b style="font-weight:600">'+syStatus()+'</b></div><div class="srule"><span>Сервер</span><small style="max-width:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(SY.u.replace(/^https?:\/\//,''))+'</small></div><button class="btn block mt" data-act="syNow"'+(SYB?' disabled':'')+'>'+(SYB?'Синхронизирую…':'Синхронизировать сейчас')+'</button></div>';
@@ -466,6 +474,7 @@ function viewSync(){
       '<p class="small">Код — это ключ к твоим задачам. Никому его не показывай.</p></div>';
     s+='<button class="btn block ghost danger" data-act="syOff">'+(UI.arm==='syoff'?'Точно выключить? Нажми ещё раз':'Выключить на этом устройстве')+'</button><p class="small" style="margin:6px 4px">Задачи на этом устройстве останутся, просто перестанут обмениваться.</p>';
     return s}
+  if(UI.syErr)s+=UI.syErr.m==='key'?'<div class="card warn"><div class="wt">'+ic('alert')+'У сервера уже другой ключ</div><p class="small">Сервер уже подключён к другому устройству. Подключи это устройство по коду с того устройства.</p></div>':syHelp(UI.syErr.m,UI.syErr.u);
   s+='<div class="card"><h3>Уже включено на другом устройстве?</h3><p class="small">Там «Показать код» → «Скопировать», здесь вставь. Задачи этого устройства объединятся с теми.</p><textarea class="note mt" data-k="sycode" rows="3" placeholder="TSK1:…" autocomplete="off" spellcheck="false">'+esc(UI.d.sycode||'')+'</textarea><button class="btn block mt" data-act="syJoin">Подключить по коду</button></div>';
   s+='<div class="card"><h3>Первое устройство: свой сервер</h3><p class="small">Один раз, минут 5. Удобнее делать на компьютере.</p>'+guideSteps()+
     '<button class="btn ghost block mt" data-act="copyWorker">Скопировать код сервера</button>'+
@@ -483,8 +492,36 @@ function viewPlaces(){
   var s=backBtn()+'<h1>Места</h1><div class="sub">Где напоминать о задачах</div><div class="card">';
   s+=D.places.map(function(p){var arm=UI.arm==='pl:'+p.id,n=D.tasks.filter(function(t){return t.pl&&t.pl.id===p.id&&t.st!=='done'}).length;return'<div class="erow"><span class="nic" style="width:30px;display:grid;place-items:center;color:var(--muted)">'+ic('pin')+'</span><input class="fin" data-pn="'+p.id+'" value="'+esc(p.name)+'"><small class="muted">'+(n||'')+'</small><button class="x'+(arm?' neg':'')+'" data-act="placeDel" data-id="'+p.id+'" aria-label="Удалить">'+(arm?'Да?':ic('trash'))+'</button></div>'}).join('');
   s+='<div class="erow"><input class="fin" id="newplace" placeholder="Например: Спортзал, Дача, Офис"><button class="btn sm" data-act="placeAdd">Добавить</button></div></div>';
-  s+='<div class="card"><h3>'+ic('pin')+'Как это будет работать</h3><p class="small">Точку на карте и радиус ты задаёшь в «Командах» iPhone: для каждого места — автоматизация «Прибытие» и «Уход». Она сообщает твоему серверу «пришёл: Дом», сервер присылает push, а приложение показывает задачи этого места — с учётом окна времени («дома после 19:00»). Тексты задач остаются на телефоне.</p><p class="small">Подключение — в следующей версии. Места в задачах можно ставить уже сейчас.</p></div>';
+  s+=viewSignals();
   s+='<p class="small" style="margin:0 4px">В строке ввода: «дома», «на работе», «в спортзале» или <b>@</b>название.</p>';
+  return s}
+/* сигналы «пришёл / ушёл» из «Команд» iPhone (шаг 1 напоминаний по месту: проверка, что сигнал доходит) */
+function locLink(p,e){return SY.u+'/at/'+encodeURIComponent(SY.k)+'/'+p.id+'/'+e}
+function locLoad(){
+  if(!syOn())return;UI.locBusy=true;
+  syFetch('/loc').then(function(j){UI.loc={cur:j.cur,log:j.log||[],t:Date.now()};UI.locErr=null}).catch(function(e){UI.locErr=syErrText(e)})
+    .then(function(){UI.locBusy=false;if(UI.tab==='set'&&UI.view==='places')softRender()})}
+function whenTxt(t){var d=ymd(new Date(t));return(d===today()?'сегодня':fdate(d))+' в '+hmOf(t)}
+function viewSignals(){
+  var s='<div class="card"><h3>'+ic('repeat')+'Сигналы из «Команд»</h3>';
+  if(!syOn())return s+'<p class="small">Ссылки для «Команд» ведут на твой сервер — сначала включи синхронизацию.</p><button class="btn block ghost mt" data-act="nav" data-v="sync">Открыть «Синхронизацию»</button></div>';
+  if(UI.locErr==='old')return s+'<p class="small">На сервере старый код — в нём нет приёма сигналов. Скопируй код сервера → Cloudflare → воркер → Edit code → выдели всё и вставь → Deploy.</p><button class="btn block mt" data-act="copyWorker">Скопировать код сервера</button><button class="btn block ghost mt" data-act="locRefresh">Проверить снова</button></div>';
+  var L=UI.loc,cur=L&&L.cur,last=function(pid,e){var r=null;(L&&L.log||[]).forEach(function(x){if(x.p===pid&&x.e===e)r=x});return r};
+  if(L){var cp=cur&&placeOf(cur.p);s+='<p class="small">'+(cur?'Последний сигнал: <b>'+(cur.e==='in'?'пришёл':'ушёл')+' — '+esc(cp?cp.name:cur.p)+'</b>, '+whenTxt(cur.t):'Сигналов ещё не было. Настрой автоматизации ниже и выйди из дома или зайди в него.')+'</p>'}
+  else s+='<p class="small">'+(UI.locErr?'<span class="neg">'+esc(UI.locErr)+'</span>':'Загружаю…')+'</p>';
+  s+=D.places.map(function(p){
+    var a=last(p.id,'in'),b=last(p.id,'out');
+    return'<div class="sig"><div class="between"><b>'+esc(p.name)+'</b><small class="muted">'+(a||b?'':'нет сигналов')+'</small></div>'+
+      (a||b?'<div class="sigt"><span>'+ic('arrow')+'пришёл: '+(a?whenTxt(a.t):'—')+'</span><span>'+ic('undo')+'ушёл: '+(b?whenTxt(b.t):'—')+'</span></div>':'')+
+      '<div class="btnrow"><button class="btn sm ghost" data-act="locCopy" data-id="'+p.id+'" data-e="in">Ссылка «Пришёл»</button><button class="btn sm ghost" data-act="locCopy" data-id="'+p.id+'" data-e="out">Ссылка «Ушёл»</button></div></div>'}).join('');
+  s+='<button class="btn block mt" data-act="locRefresh"'+(UI.locBusy?' disabled':'')+'>'+(UI.locBusy?'Проверяю…':'Обновить')+'</button></div>';
+  s+='<div class="card"><h3>'+ic('phone')+'Настройка в «Командах»</h3><ol class="steps">'+
+    '<li>«Команды» → <b>Автоматизация</b> → «+» → <b>Прибытие</b>. Выбери адрес на карте, радиус 100–200 м.</li>'+
+    '<li>Включи <b>«Запускать сразу»</b>, чтобы iPhone не спрашивал подтверждение.</li>'+
+    '<li>Добавь действие <b>«Получить содержимое URL»</b> и вставь ссылку «Пришёл» этого места (кнопка выше).</li>'+
+    '<li>Так же — автоматизация <b>Уход</b> со ссылкой «Ушёл».</li>'+
+    '<li>Выйди из дома и вернись, потом нажми «Обновить»: здесь появится время сигнала.</li></ol>'+
+    '<p class="small">Ссылка — это ключ к серверу: по ней можно только отметить «пришёл/ушёл», задачи по ней не видны. Никому её не показывай. Сейчас это проверка, что сигнал доходит; уведомления с задачами — следующим шагом.</p></div>';
   return s}
 function stepper(key,val,q){return'<div class="step"><button data-act="num" data-k="'+key+'"'+(q?' data-q="'+q+'"':'')+' data-d="-1">−</button><b>'+val+'</b><button data-act="num" data-k="'+key+'"'+(q?' data-q="'+q+'"':'')+' data-d="1">+</button></div>'}
 function viewRules(){
@@ -651,7 +688,9 @@ A.saveEd=function(){
 A.delEd=function(){var id=UI.ed.id;if(UI.arm!=='del:'+id){UI.arm='del:'+id;return'ov'}D.tasks=D.tasks.filter(function(t){return t.id!==id});UI.ed=null;UI.arm=null;persist();toast('Удалено')};
 
 /* настройки */
-A.nav=function(el){UI.view=el.dataset.v;UI.arm=null;window.scrollTo(0,0)};
+A.nav=function(el){UI.view=el.dataset.v;UI.arm=null;window.scrollTo(0,0);if(UI.view==='places')locLoad()};
+A.locRefresh=function(){locLoad()};
+A.locCopy=function(el){var p=placeOf(el.dataset.id);if(!p||!syOn())return false;copyText(locLink(p,el.dataset.e),'Ссылка «'+(el.dataset.e==='in'?'Пришёл':'Ушёл')+'» для «'+p.name+'» скопирована');return false};
 A.back=function(){UI.view=null;UI.arm=null;UI.restore=null;window.scrollTo(0,0)};
 A.catAdd=function(){var i=$('#newcat'),v=i.value.trim();if(!v)return false;var used=D.cats.map(function(c){return c.color}),col=1;for(var k=1;k<=8;k++)if(used.indexOf(k)<0){col=k;break}D.cats.push({id:'c-'+uid(),name:v,color:col});persist()};
 A.catColor=function(el){var c=catOf(el.dataset.id);c.color=c.color%8+1;persist()};
@@ -688,8 +727,9 @@ A.syStart=function(){
   var u=syUrl(UI.d.syurl);if(!u){toast('Вставь адрес сервера: https://…workers.dev');return false}
   var cfg={u:u,k:u8b64(rnd(18)).replace(/[+/=]/g,'x'),ek:u8b64(rnd(32))};UI.syBusy=true;
   syFetch('/ping',null,cfg).then(function(){
-    SY={u:cfg.u,k:cfg.k,ek:cfg.ek,v:0,dirty:true};sySave();UI.syBusy=false;UI.d.syurl='';toast('Синхронизация включена');flush();return syncNow({force:true})
-  }).catch(function(e){UI.syBusy=false;var m=syErrText(e);toast(m==='key'?'У сервера уже другой ключ — подключи по коду с первого устройства':m==='kv'?'Привяжи к воркеру KV с именем DATA':m==='old'?'По этому адресу не тот сервер — проверь код и адрес':m);render()});
+    SY={u:cfg.u,k:cfg.k,ek:cfg.ek,v:0,dirty:true};sySave();UI.syBusy=false;UI.syErr=null;UI.d.syurl='';toast('Синхронизация включена');flush();return syncNow({force:true})
+  }).catch(function(e){UI.syBusy=false;UI.syErr={m:syErrText(e),u:cfg.u};render();window.scrollTo(0,0)});
+  UI.syErr=null;
 };
 A.syJoin=function(){var o=syParse(UI.d.sycode);if(!o){toast('Не похоже на код подключения (TSK1:…)');return false}SY={u:o.u,k:o.k,ek:o.e,v:0,dirty:true};sySave();UI.d.sycode='';flush();syncNow({force:true});toast('Подключаю…')};
 A.syNow=function(){syncNow({force:true});setTimeout(render,50)};
@@ -773,7 +813,7 @@ function checkUpdate(){
 function tick(){
   if(UI.lastDay!==today()){UI.lastDay=today();if(!UI.ed&&!UI.sheet&&!isTyping())render()}
 }
-document.addEventListener('visibilitychange',function(){if(document.visibilityState==='hidden')flush();else{checkUpdate();tick();syncNow()}});
+document.addEventListener('visibilitychange',function(){if(document.visibilityState==='hidden')flush();else{checkUpdate();tick();syncNow();if(UI.tab==='set'&&UI.view==='places')locLoad()}});
 window.addEventListener('resize',deskCheck);
 window.addEventListener('online',function(){syncNow()});
 window.addEventListener('pagehide',flush);
