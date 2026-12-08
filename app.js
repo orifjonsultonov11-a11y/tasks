@@ -1,7 +1,7 @@
 /* Мои задачи — вся логика. ES5-стиль, IIFE, без фреймворков и сборки. */
 (function(){
 'use strict';
-var APP_VERSION='2.2';
+var APP_VERSION='3';
 
 var TOUCH=window.matchMedia&&matchMedia('(pointer:coarse)').matches;
 var IOS=/iPhone|iPad|iPod/.test(navigator.userAgent);
@@ -126,7 +126,7 @@ function idbGet(k){return new Promise(function(res,rej){try{var r=idb.transactio
 function idbPut(k,v){return new Promise(function(res,rej){try{var tx=idb.transaction('kv','readwrite');tx.objectStore('kv').put(v,k);tx.oncomplete=function(){res()};tx.onerror=function(){rej(tx.error)}}catch(e){rej(e)}})}
 function lsSave(d){try{localStorage.setItem('tasks-app',JSON.stringify(d))}catch(e){}}
 function persist(){MUTN++;clearTimeout(saveT);saveT=setTimeout(flush,150)}
-function flush(){clearTimeout(saveT);saveT=null;if(!D)return;if(stamp()&&syOn()){SY.dirty=true;sySave();sySoon()}var d=clone(D);if(idb)idbPut('state',d).catch(function(){lsSave(d)});else lsSave(d)}
+function flush(){clearTimeout(saveT);saveT=null;if(!D)return;var ch=stamp();if(ch&&syOn()){SY.dirty=true;sySave();sySoon()}if(ch)planSoon();var d=clone(D);if(idb)idbPut('state',d).catch(function(){lsSave(d)});else lsSave(d)}
 
 /* ================= синхронизация ================= */
 // Свой Cloudflare Worker (worker/worker.js). Данные шифруются на устройстве (gzip + AES-256-GCM),
@@ -207,12 +207,47 @@ async function syncNow(opt){
         rv=res.v;
       }
       if(MUTN!==m0){SY.dirty=true;sySoon(1500);break}
-      if(M!==D){changed=canon(syPayload(D))!==canon(P);D=M;HS=hsBuild(D);flush()}
+      if(M!==D){changed=canon(syPayload(D))!==canon(P);D=M;HS=hsBuild(D);flush();if(changed)planSoon()}
       SY.v=rv;SY.dirty=false;SY.last=Date.now();SY.err=null;break;
     }
   }catch(e){SY.err=syErrText(e)}
   finally{SYB=false;sySave();if(changed||(UI.tab==='set'&&UI.view==='sync'))softRender()}
 }
+/* ---------- уведомления: расписание без текстов и подписка на push ---------- */
+// На сервер: id задач со временем и окна мест. Тексты показывает service worker из IndexedDB.
+var PLH=null;try{PLH=localStorage.getItem('tasks-plan')}catch(e){}
+var planT=null;
+function buildPlan(){
+  var now=Date.now(),at=[],pl={},seen={};
+  D.tasks.forEach(function(t){
+    if(t.st==='done')return;
+    if(t.at){var ms=new Date(t.at).getTime();if(ms>now-60000)at.push({i:t.id,t:ms})}
+    if(t.pl&&placeOf(t.pl.id)){var w={ev:t.pl.ev||'in',from:t.pl.from||null,to:t.pl.to||null,days:t.pl.days||'all'},k=t.pl.id+JSON.stringify(w);if(!seen[k]){seen[k]=1;(pl[t.pl.id]=pl[t.pl.id]||[]).push(w)}}
+  });
+  at.sort(function(a,b){return a.t-b.t});
+  return{tz:new Date().getTimezoneOffset(),at:at,pl:pl}}
+function planSoon(){clearTimeout(planT);planT=setTimeout(function(){planSend()},2000)}
+function planSend(force){
+  if(!syOn()||!navigator.onLine)return Promise.resolve();
+  var p=buildPlan(),h=JSON.stringify(p);
+  if(!force&&h===PLH)return Promise.resolve();
+  return syFetch('/plan',{method:'POST',headers:{'Content-Type':'application/json'},body:h}).then(function(){PLH=h;try{localStorage.setItem('tasks-plan',h)}catch(e){}}).catch(function(){})}
+function pushSupported(){return'serviceWorker' in navigator&&'PushManager' in window&&'Notification' in window}
+function ub64(s){s=String(s).replace(/-/g,'+').replace(/_/g,'/');s+='==='.slice((s.length+3)%4);return b64u8(s)}
+function pushState(){
+  if(!pushSupported()||!syOn())return;
+  navigator.serviceWorker.getRegistration().then(function(reg){return reg?reg.pushManager.getSubscription():null}).then(function(sub){
+    UI.push=UI.push||{};UI.push.sub=!!sub;
+    return syFetch('/push/status').then(function(j){UI.push.n=(j.subs||[]).length;UI.push.err=null}).catch(function(e){var m=syErrText(e);UI.push.err=m==='old'?'На сервере старый код — нужно обновить сервер':m})
+  }).then(function(){if(UI.tab==='set'&&(UI.view==='notif'||!UI.view))softRender()}).catch(function(){})}
+/* открыть задачу или место по ссылке из уведомления (#t=id, #p=id) */
+function openHash(h){
+  h=h||'';var m=/^#([tp])=([\w-]+)$/.exec(h);if(!m||!D)return;
+  try{history.replaceState(null,'',location.pathname+location.search)}catch(e){}
+  if(m[1]==='t'){var t=byId(m[2]);if(t){UI.ed=clone(t);UI.edNew=false;UI.arm=null}}
+  else if(placeOf(m[2])){UI.ed=null;UI.sheet={k:'place',p:m[2]}}
+  render()}
+
 /* перерисовать, не мешая вводу: если пользователь печатает или открыт редактор — после */
 function softRender(){if(UI.ed||isTyping()){UI.later=true;return}render()}
 /* код подключения: адрес сервера, ключ и ключ шифрования в одной строке */
@@ -445,7 +480,7 @@ function viewSettings(){
   s+=navRow('cats','Категории',D.cats.map(function(c){return c.name}).join(', ')||'нет','tag');
   s+=navRow('places','Места',D.places.map(function(p){return p.name}).join(', ')||'нет','pin');
   s+=navRow('rules','Правила','В работе до '+D.set.wip+' · фокус до '+D.set.focus+' · зависшие','sliders');
-  s+=navRow('notif','Напоминания','В следующей версии','bell');
+  s+=navRow('notif','Уведомления',UI.push&&UI.push.sub?'Включены на этом устройстве':'По времени и по месту','bell');
   s+=navRow('backup','Резервная копия',D.lastBackup?'Последняя: '+fdate(ymd(new Date(D.lastBackup))):'Ещё не сохранялась','save');
   s+='</div>';
   var arm=UI.arm==='wipe';
@@ -521,7 +556,7 @@ function viewSignals(){
     '<li>Добавь действие <b>«Получить содержимое URL»</b> и вставь ссылку «Пришёл» этого места (кнопка выше).</li>'+
     '<li>Так же — автоматизация <b>Уход</b> со ссылкой «Ушёл».</li>'+
     '<li>Выйди из дома и вернись, потом нажми «Обновить»: здесь появится время сигнала.</li></ol>'+
-    '<p class="small">Ссылка — это ключ к серверу: по ней можно только отметить «пришёл/ушёл», задачи по ней не видны. Никому её не показывай. Сейчас это проверка, что сигнал доходит; уведомления с задачами — следующим шагом.</p></div>';
+    '<p class="small">Ссылка — это ключ к серверу: по ней можно только отметить «пришёл/ушёл», задачи по ней не видны. Никому её не показывай. Уведомления включаются в «Настройки → Уведомления».</p></div>';
   return s}
 function stepper(key,val,q){return'<div class="step"><button data-act="num" data-k="'+key+'"'+(q?' data-q="'+q+'"':'')+' data-d="-1">−</button><b>'+val+'</b><button data-act="num" data-k="'+key+'"'+(q?' data-q="'+q+'"':'')+' data-d="1">+</button></div>'}
 function viewRules(){
@@ -532,10 +567,23 @@ function viewRules(){
   for(var q=1;q<=4;q++)s+='<div class="srule q'+q+'"><div><b style="color:var(--qc)">'+Q[q].n+'</b><small>'+plural(D.set.stale[q],'день','дня','дней')+'</small></div>'+stepper('stale',D.set.stale[q],q)+'</div>';
   return s+'</div>'}
 function viewNotif(){
-  return backBtn()+'<h1>Напоминания</h1><div class="sub">Появятся в следующей версии</div>'+
-  '<div class="card"><h3>'+ic('clock')+'По дате и времени</h3><p class="small">Приложение передаёт твоему серверу на Cloudflare только номер задачи и время. В нужную минуту сервер присылает push, текст телефон берёт из своей памяти. Повторяющиеся — следующее время ставится само.</p></div>'+
-  '<div class="card"><h3>'+ic('pin')+'По месту</h3><p class="small">Автоматизации «Команд» «Прибытие» и «Уход» сообщают серверу, где ты. Сервер помнит это и шлёт push, когда для места есть задача, в том числе позже — «дома после 19:00», если ты пришёл в 17:00 и не уходил.</p></div>'+
-  '<div class="card"><h3>'+ic('bell')+'Что понадобится</h3><p class="small">Приложение на экране «Домой», разрешение на уведомления, iOS 16.4+, отдельный Cloudflare Worker (инструкция будет в приложении). Уже сейчас время и место в задачах сохраняются — заработают после подключения.</p></div>'}
+  var s=backBtn()+'<h1>Уведомления</h1><div class="sub">По времени и по месту</div>',P=UI.push||{},pl=buildPlan(),np=Object.keys(pl.pl).length;
+  if(!syOn())return s+'<div class="card"><h3>'+ic('bell')+'Нужна синхронизация</h3><p class="small">Уведомления присылает твой сервер Cloudflare — тот же, что для синхронизации. Сначала включи её.</p><button class="btn block mt" data-act="nav" data-v="sync">Открыть «Синхронизацию»</button></div>';
+  if(IOS&&!STANDALONE)return s+'<div class="card warn"><div class="wt">'+ic('phone')+'Открой приложение с экрана «Домой»</div><p class="small">В Safari уведомления не работают. «Поделиться» → «На экран „Домой“», затем запусти приложение с иконки и вернись сюда.</p></div>';
+  if(!pushSupported())return s+'<div class="card warn"><div class="wt">Этот браузер не умеет push-уведомления</div><p class="small">На iPhone нужна iOS 16.4 или новее, на компьютере — Chrome или Edge.</p></div>';
+  var perm=Notification.permission;
+  s+='<div class="card"><div class="srule"><span>На этом устройстве</span><b style="font-weight:600">'+(P.sub?'<span class="pos">Включены</span>':perm==='denied'?'<span class="neg">Запрещены</span>':'Выключены')+'</b></div>'+
+    '<div class="srule"><span>Устройств с уведомлениями</span><b style="font-weight:600">'+(P.n==null?'…':P.n)+'</b></div>'+
+    '<div class="srule"><span>Запланировано</span><small>'+plural(pl.at.length,'по времени','по времени','по времени')+' · '+plural(np,'место','места','мест')+'</small></div>';
+  if(perm==='denied')s+='<p class="small neg">Уведомления запрещены. '+(IOS?'Настройки iPhone → Уведомления → «Задачи» → Допуск уведомлений.':'Нажми на значок слева от адреса → Уведомления → Разрешить.')+' Потом вернись сюда.</p>';
+  if(!P.sub)s+='<button class="btn block mt" data-act="pushOn"'+(UI.pushBusy||perm==='denied'?' disabled':'')+'>'+(UI.pushBusy?'Включаю…':'Включить уведомления')+'</button>';
+  else s+='<button class="btn block mt" data-act="pushTest"'+(UI.pushBusy?' disabled':'')+'>Прислать тестовое</button><button class="btn block ghost danger mt" data-act="pushOff">Выключить на этом устройстве</button>';
+  if(P.err)s+='<p class="small neg">'+esc(P.err)+'</p>';
+  s+='</div>';
+  s+='<div class="card"><h3>'+ic('clock')+'По времени</h3><p class="small">В задаче — «Напомнить во время» или в строке ввода «завтра в 9». В нужную минуту сервер присылает push, текст задачи телефон берёт из своей памяти. У повторяющихся следующее время ставится само.</p></div>';
+  s+='<div class="card"><h3>'+ic('pin')+'По месту</h3><p class="small">В задаче — «Напомнить в месте» или «дома после 19». Сигналы «пришёл/ушёл» присылают автоматизации «Команд» — настройка в «Местах». Пришёл раньше окна и не ушёл — напомнит в начале окна.</p><button class="btn block ghost mt" data-act="nav" data-v="places">Открыть «Места»</button></div>';
+  s+='<p class="small" style="margin:0 4px">На сервер уходят только номера задач, время и окна мест — без текстов.</p>';
+  return s}
 function viewBackup(){
   var s=backBtn()+'<h1>Резервная копия</h1><div class="sub">Данные хранятся только на этом телефоне</div>';
   s+='<div class="card"><p class="small" style="margin-top:0">Файл со всеми задачами, категориями и местами. Сохрани его в «Файлы» или отправь себе.</p><button class="btn block mt" data-act="exportB">'+ic('save')+'Сохранить копию</button><button class="btn block ghost mt" data-act="importB">Восстановить из файла</button></div>';
@@ -590,6 +638,10 @@ function viewSheet(){
       '<p class="sorthint">Важно — приближает к твоим целям. Срочно — есть срок или последствия, если не сделать скоро.</p>'+
       '<div class="qsel qbig">'+[1,2,3,4].map(function(q){return'<button class="q'+q+'" data-act="sortQ" data-id="'+x.id+'" data-q="'+q+'"><b>'+Q[q].n+'</b><span>'+Q[q].a+'</span></button>'}).join('')+'</div>'+
       '<div class="btnrow"><button class="btn sm ghost" data-act="sortSkip">Пропустить</button><button class="btn sm ghost" data-act="open" data-id="'+x.id+'">Изменить</button><button class="btn sm ghost danger" data-act="sortDel" data-id="'+x.id+'">Удалить</button></div>','Закрыть')}
+  if(sh.k==='place'){
+    var pp=placeOf(sh.p),pls=sortTasks(D.tasks.filter(function(x){return x.pl&&x.pl.id===sh.p&&x.st!=='done'}));
+    if(!pp)return'';
+    return sheetWrap(esc(pp.name),'<div class="list">'+(pls.map(function(x){return trow(x,{check:true})}).join('')||'<div class="empty">Нет задач для этого места</div>')+'</div>')}
   if(sh.k==='quad'){
     var ql=sortTasks(D.tasks.filter(function(x){return x.q===sh.q&&x.st!=='done'}));
     return sheetWrap(Q[sh.q].n,'<div class="list">'+ql.map(function(x){return trow(x,{check:true})}).join('')+'</div><button class="btn block ghost mt" data-act="newIn" data-q="'+sh.q+'">+ Добавить</button>')}
@@ -688,8 +740,20 @@ A.saveEd=function(){
 A.delEd=function(){var id=UI.ed.id;if(UI.arm!=='del:'+id){UI.arm='del:'+id;return'ov'}D.tasks=D.tasks.filter(function(t){return t.id!==id});UI.ed=null;UI.arm=null;persist();toast('Удалено')};
 
 /* настройки */
-A.nav=function(el){UI.view=el.dataset.v;UI.arm=null;window.scrollTo(0,0);if(UI.view==='places')locLoad()};
+A.nav=function(el){UI.view=el.dataset.v;UI.arm=null;window.scrollTo(0,0);if(UI.view==='places')locLoad();if(UI.view==='notif')pushState()};
 A.locRefresh=function(){locLoad()};
+A.pushOn=function(){
+  if(!pushSupported())return false;
+  var pr;try{pr=Notification.requestPermission()}catch(e){pr=null}  // сразу в нажатии — иначе iOS не спросит
+  UI.pushBusy=true;UI.push=UI.push||{};UI.push.err=null;
+  Promise.resolve(pr).then(function(p){if((p||Notification.permission)!=='granted')throw new Error('denied');return syFetch('/push/key')})
+    .then(function(j){return navigator.serviceWorker.ready.then(function(reg){return reg.pushManager.getSubscription().then(function(old){return old?old.unsubscribe():null}).then(function(){return reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:ub64(j.key)})})})})
+    .then(function(sub){return syFetch('/push/sub',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sub:sub.toJSON(),dev:IOS?'iPhone':DESK?'Компьютер':'Телефон'})})})
+    .then(function(){toast('Уведомления включены — сейчас придёт тестовое');return planSend(true).then(function(){return syFetch('/push/test',{method:'POST'})})})
+    .catch(function(e){var m=e&&e.message;UI.push.err=m==='denied'?'Уведомления не разрешены':m==='old'?'На сервере старый код — нужно обновить сервер':'Не получилось: '+syErrText(e)})
+    .then(function(){UI.pushBusy=false;pushState();render()})};
+A.pushTest=function(){UI.pushBusy=true;syFetch('/push/test',{method:'POST'}).then(function(j){toast(j.sent?'Отправлено на '+plural(j.sent,'устройство','устройства','устройств'):'Не отправилось ('+(j.codes||[]).join(', ')+')')}).catch(function(e){toast(syErrText(e))}).then(function(){UI.pushBusy=false;render()})};
+A.pushOff=function(){navigator.serviceWorker.getRegistration().then(function(reg){return reg&&reg.pushManager.getSubscription()}).then(function(sub){if(!sub)return;var ep=sub.endpoint;return sub.unsubscribe().then(function(){return syFetch('/push/unsub',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({endpoint:ep})})})}).catch(function(){}).then(function(){toast('Уведомления выключены на этом устройстве');pushState();render()});return false};
 A.locCopy=function(el){var p=placeOf(el.dataset.id);if(!p||!syOn())return false;copyText(locLink(p,el.dataset.e),'Ссылка «'+(el.dataset.e==='in'?'Пришёл':'Ушёл')+'» для «'+p.name+'» скопирована');return false};
 A.back=function(){UI.view=null;UI.arm=null;UI.restore=null;window.scrollTo(0,0)};
 A.catAdd=function(){var i=$('#newcat'),v=i.value.trim();if(!v)return false;var used=D.cats.map(function(c){return c.color}),col=1;for(var k=1;k<=8;k++)if(used.indexOf(k)<0){col=k;break}D.cats.push({id:'c-'+uid(),name:v,color:col});persist()};
@@ -813,7 +877,7 @@ function checkUpdate(){
 function tick(){
   if(UI.lastDay!==today()){UI.lastDay=today();if(!UI.ed&&!UI.sheet&&!isTyping())render()}
 }
-document.addEventListener('visibilitychange',function(){if(document.visibilityState==='hidden')flush();else{checkUpdate();tick();syncNow();if(UI.tab==='set'&&UI.view==='places')locLoad()}});
+document.addEventListener('visibilitychange',function(){if(document.visibilityState==='hidden')flush();else{checkUpdate();tick();syncNow();planSend();if(UI.tab==='set'&&UI.view==='places')locLoad()}});
 window.addEventListener('resize',deskCheck);
 window.addEventListener('online',function(){syncNow()});
 window.addEventListener('pagehide',flush);
@@ -830,6 +894,10 @@ async function init(){
   if('serviceWorker' in navigator&&location.protocol!=='file:')navigator.serviceWorker.register('sw.js').catch(function(){});
   checkUpdate();setInterval(checkUpdate,120000);setInterval(tick,30000);
   syncNow();setInterval(function(){if(document.visibilityState==='visible')syncNow()},60000);
+  setTimeout(function(){planSend();pushState()},1500);
+  openHash(location.hash);
+  if(navigator.serviceWorker)navigator.serviceWorker.addEventListener('message',function(e){if(e.data&&e.data.open)openHash(e.data.open)});
+  window.addEventListener('hashchange',function(){openHash(location.hash)});
 }
 window.__tasks={get D(){return D},get SY(){return SY},UI:UI,parse:parse,fromParse:fromParse,render:render,save:flush,sync:function(o){return syncNow(o)}};
 init();
