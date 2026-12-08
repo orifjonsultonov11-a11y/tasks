@@ -15,7 +15,7 @@
 **Платформа**
 - PWA, как бюджет: GitHub Pages, без сборки и зависимостей. Apple Developer ($99) и TestFlight — нет (решение пользователя).
 - iPhone + компьютер (версия 2, пользователь передумал: «сделай web приложение» → версия для компьютера + синхронизация). Только один пользователь, общих списков нет.
-- Отдельный репозиторий и отдельный Cloudflare Worker (не общий с бюджетом): `worker/worker.js`, KV-привязка `DATA` (хранилище `tasks-data`), инструкция — `worker/README.md` и `guideSteps()` в приложении (держать согласованными). Доступа к Cloudflare пользователя у Claude нет — сервер пользователь разворачивает сам.
+- Отдельный репозиторий и отдельный Cloudflare Worker (не общий с бюджетом): `worker/worker.js`, KV-привязка `DATA` (хранилище `tasks-data`), инструкция — `worker/README.md` и `guideSteps()` в приложении (держать согласованными). Сервер создавал пользователь. С 08.12.2026 у окружения сессии есть API-токен Cloudflare (Network secrets, хост `api.cloudflare.com`, шаблон «Edit Cloudflare Workers»; KV и subdomain он не читает). **Решение пользователя: Claude обновляет код воркера сам, но каждый раз спрашивает разрешение** (и так же — мерж PR). Обновление кода без потери привязок: `PUT /accounts/{id}/workers/scripts/tasks/content` (multipart: `metadata={"main_module":"worker.js"}` + файл `worker.js`, `application/javascript+module`); проверка — `GET …/scripts/tasks/settings` (привязка `kv_namespace DATA`) и `…/content/v2`. Адрес воркера и id аккаунта в репозиторий не писать.
 
 **Версия для компьютера** (версия 2, как в бюджете)
 - Включается по ширине окна ≥ 1024 px (`deskCheck()`, класс `desk` на `<html>`, флаг `DESK`); уже — обычный вид.
