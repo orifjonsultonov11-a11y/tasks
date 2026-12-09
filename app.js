@@ -1,7 +1,7 @@
 /* Мои задачи — вся логика. ES5-стиль, IIFE, без фреймворков и сборки. */
 (function(){
 'use strict';
-var APP_VERSION='3';
+var APP_VERSION='3.1';
 
 var TOUCH=window.matchMedia&&matchMedia('(pointer:coarse)').matches;
 var IOS=/iPhone|iPad|iPod/.test(navigator.userAgent);
@@ -11,7 +11,9 @@ var UI={tab:'today',view:null,ed:null,edNew:false,sheet:null,q:'',boardCat:'',ar
 var REPO='https://github.com/orifjonsultonov11-a11y/tasks/blob/main/worker/worker.js';
 
 /* версия для компьютера: окно от 1024 px — боковое меню, широкие экраны, перетаскивание, клавиши */
-function deskCheck(){var d=window.innerWidth>=1024;if(d!==DESK){DESK=d;document.documentElement.classList.toggle('desk',d);if(D)render()}}
+// WIDE — окно от 1800 px (большой монитор): «Сегодня» в три колонки, на доске и в матрице карточки сеткой
+var WIDE=false;
+function deskCheck(){var d=window.innerWidth>=1024,w=window.innerWidth>=1800;if(d!==DESK||w!==WIDE){DESK=d;WIDE=w;document.documentElement.classList.toggle('desk',d);document.documentElement.classList.toggle('wide',w);if(D)render()}}
 
 /* ================= утилиты ================= */
 function $(s){return document.querySelector(s)}
@@ -392,15 +394,19 @@ function viewToday(){
   if(dl.length)R+='<div class="card"><h3>'+ic('cal')+'Сроки на сегодня</h3><div class="list mt">'+dl.map(function(t){return trow(t,{check:true})}).join('')+'</div></div>';
 
   var doing=D.tasks.filter(function(t){return t.st==='doing'&&t.fd!==t0&&dl.indexOf(t)<0});
-  if(doing.length)R+='<div class="card"><div class="between"><h3>'+ic('kanban')+'В работе</h3><span class="muted">'+doingN()+' из '+D.set.wip+'</span></div><div class="list mt">'+doing.map(function(t){return trow(t,{check:true,skip:{st:true}})}).join('')+'</div></div>';
+  var R2='';
+  if(doing.length)R2+='<div class="card"><div class="between"><h3>'+ic('kanban')+'В работе</h3><span class="muted">'+doingN()+' из '+D.set.wip+'</span></div><div class="list mt">'+doing.map(function(t){return trow(t,{check:true,skip:{st:true}})}).join('')+'</div></div>';
 
   var ib=D.tasks.filter(isInbox).length;
   if(ib)L2+='<button class="sortbtn" data-act="goSort">'+ic('inbox')+'<b>Разобрать входящие<span>'+plural(ib,'задача ждёт','задачи ждут','задач ждут')+' решения</span></b>'+ic('right')+'</button>';
 
   var dn=D.tasks.filter(function(t){return t.done&&ymd(new Date(t.done))===t0}).length;
   if(dn)L2+='<p class="small" style="text-align:center">Сегодня сделано: '+dn+'</p>';
-  if(DESK){if(!R)R='<div class="card"><h3>'+ic('check')+'Ничего не горит</h3><p class="small">Нет зависших задач и сроков на сегодня.</p></div>';return s+'<div class="cols"><div>'+L+L2+'</div><div>'+R+'</div></div>'}
-  return s+L+R+L2}
+  if(DESK){
+    if(!R)R='<div class="card"><h3>'+ic('check')+'Ничего не горит</h3><p class="small">Нет зависших задач и сроков на сегодня.</p></div>';
+    if(WIDE)return s+'<div class="cols c3"><div>'+L+'</div><div>'+R+'</div><div>'+R2+L2+'</div></div>';
+    return s+'<div class="cols"><div>'+L+L2+'</div><div>'+R+R2+'</div></div>'}
+  return s+L+R+R2+L2}
 function staleRow(t){
   var a=ageDays(t),arm=UI.arm==='drop:'+t.id;
   return'<div class="srow"><div data-act="open" data-id="'+t.id+'"><b>'+esc(t.title)+'</b><small>'+(t.st==='doing'?'В работе':'В To Do')+' без движения '+plural(a,'день','дня','дней')+' · '+Q[t.q].n.toLowerCase()+'</small></div>'+
@@ -434,9 +440,9 @@ function viewMatrix(){
   s+='<p class="small" style="margin:12px 4px">Важно — приближает к твоим целям. Срочно — есть срок или последствия, если не сделать скоро. Точка ярче — задача в работе.'+(DESK?' Задачи можно перетаскивать между квадратами.':'')+'</p>';
   return s}
 function cell(q){
-  var list=sortTasks(D.tasks.filter(function(t){return t.q===q&&t.st!=='done'})),max=DESK?12:6;
+  var list=sortTasks(D.tasks.filter(function(t){return t.q===q&&t.st!=='done'})),max=WIDE?24:DESK?12:6;
   return'<div class="cell q'+q+'" data-dropq="'+q+'"><div class="cellh"><div><b>'+Q[q].n+'</b><span>'+Q[q].a+'</span></div>'+(list.length?'<span class="cnt">'+list.length+'</span>':'')+'<button data-act="newIn" data-q="'+q+'" aria-label="Добавить">'+ic('plus')+'</button></div>'+
-    list.slice(0,max).map(function(t){return'<div class="mi" data-act="open" data-id="'+t.id+'"'+drag(t)+'><i class="'+(t.st==='doing'?'doing':'')+'"></i><span>'+esc(t.title)+'</span></div>'}).join('')+
+    '<div class="mlist">'+list.slice(0,max).map(function(t){return'<div class="mi" data-act="open" data-id="'+t.id+'"'+drag(t)+'><i class="'+(t.st==='doing'?'doing':'')+'"></i><span>'+esc(t.title)+'</span></div>'}).join('')+'</div>'+
     (list.length>max?'<button class="more" data-act="quad" data-q="'+q+'">ещё '+(list.length-max)+'</button>':'')+'</div>'}
 
 /* ================= «Доска» ================= */
@@ -457,7 +463,7 @@ function viewBoard(){
   if(done.length)s+='<p class="small" style="margin:6px 4px">В «Готово» — последние 14 дней.</p>';
   return s}
 function drag(t){return DESK?' draggable="true" data-drag="'+t.id+'"':''}
-function col(name,cnt,body,st){return'<div class="col" data-drop="'+st+'"><div class="colh"><b>'+name+'</b>'+(typeof cnt==='number'?'<span>'+cnt+'</span>':cnt)+'</div>'+body+'</div>'}
+function col(name,cnt,body,st){return'<div class="col" data-drop="'+st+'"><div class="colh"><b>'+name+'</b>'+(typeof cnt==='number'?'<span>'+cnt+'</span>':cnt)+'</div><div class="cards">'+body+'</div></div>'}
 function kcard(t,acts){
   var n=t.subs.length,k=t.subs.filter(function(x){return x.d}).length;
   return'<div class="kc '+qcls(t)+(isDone(t)?' done':'')+'" data-act="open" data-id="'+t.id+'"'+drag(t)+'><b>'+esc(t.title)+'</b>'+tmeta(t,{st:true})+(n?'<div class="prog"><i style="width:'+Math.round(k/n*100)+'%"></i></div>':'')+'<div class="kact">'+acts+'</div></div>'}
